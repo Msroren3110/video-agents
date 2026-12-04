@@ -34,11 +34,15 @@ export function saveProject(p) {
   return p;
 }
 
-export function createProject(title) {
+export function createProject(title, mode = 'clip') {
   return saveProject({
     id: newId(),
     title: title || 'New project',
-    stage: 'script', // script -> storyboard -> render
+    mode: mode === 'song' ? 'song' : 'clip', // 'song' = music video with lip-sync
+    song: null,      // { original, name, duration, start, end, segment, segmentDuration, lyrics: [{start,end,text}] }
+    character: null, // { image, description }
+    autoAssemble: true,
+    stage: mode === 'song' ? 'song' : 'script', // (song ->) script -> storyboard -> render -> final
     createdAt: new Date().toISOString(),
     brief: { format: 'Reels 9:16', length: '30 seconds', style: '', language: 'Hebrew' },
     chat: [],
@@ -48,6 +52,7 @@ export function createProject(title) {
 }
 
 export function saveMedia(buffer, ext = 'png') {
+  ext = String(ext).replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'bin';
   const name = `${newId()}.${ext}`;
   fs.writeFileSync(path.join(MEDIA_DIR, name), buffer);
   return `/media/${name}`;

@@ -1,5 +1,5 @@
 {
-  "_note": "Images are always generated through GPT (OpenAI). Higgsfield is used only for video rendering. The video model paths can be edited to match your account.",
+  "_note": "Images are always generated through GPT (OpenAI). Higgsfield is used only for video. Model 'path' values are the Higgsfield API application names - check them in your Higgsfield account (each model's API tab) and edit here if needed. 'body' is the request template: {image}, {audio}, {prompt}, {duration}, {resolution}, {aspect} are filled in automatically.",
   "image": {
     "label": "GPT Image",
     "model": "gpt-image-1",
@@ -54,6 +54,49 @@
         5,
         10
       ]
+    }
+  },
+  "lipsync": {
+    "_note": "Lip-sync engines: get the frame image + the exact piece of the song for that frame, and make the character sing it. Clip length must be between min and max seconds.",
+    "wan27": {
+      "label": "Wan 2.7 · lip-sync",
+      "provider": "higgsfield",
+      "path": "wan/v2.7/image-to-video",
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "min": 2,
+      "max": 15,
+      "body": {
+        "image_url": "{image}",
+        "audio_url": "{audio}",
+        "prompt": "{prompt}",
+        "duration": "{duration}",
+        "resolution": "{resolution}",
+        "aspect_ratio": "{aspect}"
+      }
+    },
+    "seedance2": {
+      "label": "Seedance 2.0 · lip-sync",
+      "provider": "higgsfield",
+      "path": "bytedance/seedance/v2/image-to-video",
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "min": 4,
+      "max": 15,
+      "body": {
+        "image_url": "{image}",
+        "audio_url": "{audio}",
+        "prompt": "{prompt}",
+        "duration": "{duration}",
+        "resolution": "{resolution}",
+        "aspect_ratio": "{aspect}",
+        "generate_audio": false
+      }
     }
   }
 }

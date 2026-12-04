@@ -32,12 +32,41 @@ Return JSON only, in the form:
 "duration":5,"voiceover":"text/lyrics for this shot, if any"}]}
 Keep visual consistency (same characters, clothing, color palette) between frames by repeating the character and style descriptions in every image_prompt.`;
 
+const SONG_SCRIPT_EXTRA = `This is a MUSIC VIDEO for a song. The user's character sings the song (lip-sync).
+Build the script on the song's timeline: follow the lyrics and the song's energy, change shots on phrase boundaries,
+mix performance shots (the character singing to camera, face and mouth clearly visible) with story/b-roll shots.
+For every scene write the time range (e.g. 0:04-0:09) and the lyric line it covers.`;
+
+const SONG_STORYBOARD_SYSTEM = `You are a music-video director and storyboard artist. Turn the approved script into frames on the song timeline.
+Return JSON only:
+{"frames":[{"scene":"scene name","description":"short description in the script's language",
+"duration":4,
+"lipsync":true,
+"has_character":true,
+"image_prompt":"detailed English prompt for a single still image",
+"motion_prompt":"English prompt for the movement in this shot, concise",
+"camera":"static|push in|pull out|pan left|pan right|tilt up|tilt down|orbit|handheld|crane up|dolly zoom",
+"shot":"wide|medium|close-up|extreme close-up|over-the-shoulder|POV|aerial"}]}
+Rules:
+- "duration" is a WHOLE number of seconds between 3 and 10. The durations MUST add up exactly to the total given by the user.
+- Cut on lyric phrase boundaries using the timestamps given.
+- "lipsync": true when the character is singing on camera in this shot. For these shots the image_prompt must show the character's face
+  clearly from the front or 3/4, mouth visible and slightly open as if singing, medium shot or close-up, nothing covering the mouth.
+- "lipsync": false for b-roll / story shots and for instrumental parts.
+- "has_character": whether the character appears in the shot.
+- Describe the character identically in every image_prompt where it appears (face, hair, outfit), and keep one consistent style and palette.`;
+
 // ---------- helpers ----------
+async function readRaw(req, limit = 200 * 1024 * 1024) {
+  const chunks = []; let size = 0;
+  for await (const c of req) { size += c.length; if (size > limit) throw err(413, 'File too large'); chunks.push(c); }
+  return Buffer.concat(chunks);
+}
+
 async function readBody(req) {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw err(400, 'Invalid JSON'); }
+  const buf = await readRaw(req, 5 * 1024 * 1024);
+  if (!buf.length) return {};
+  try { return JSON.parse(buf.toString('utf8')); } catch { throw err(400, 'Invalid JSON'); }
 }
 
 function send(res, status, data) {
@@ -45,14 +74,27 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.svg': 'image/svg+xml' };
-function serveFile(res, dir, rel) {
-  const p = path.normalize(path.join(dir, rel));
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
+function serveFile(req, res, dir, rel) {
+  const p = path.normalize(path.join(dir, decodeURIComponent(rel)));
   if (!p.startsWith(dir) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) return false;
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(p)] || 'application/octet-stream' });
+  const size = fs.statSync(p).size;
+  const type = MIME[path.extname(p).toLowerCase()] || 'application/octet-stream';
+  const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) { // partial content so the player can seek
+    const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (start >= size || start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); res.end(); return true; }
+    res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 });
+    fs.createReadStream(p, { start, end }).pipe(res);
+    return true;
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' });
   fs.createReadStream(p).pipe(res);
   return true;
 }
+const mediaFile = (url) => path.join(store.MEDIA_DIR, path.basename(url));
 
 function checkAuth(req) {
   const pass = process.env.APP_PASSWORD;
@@ -80,6 +122,61 @@ async function higgsfieldImageUrl(frame) {
   return img.hfUrl;
 }
 
+/** Song timeline: whole-second durations that add up to the song section, start times, lyrics per frame */
+function fitDurations(frames, total, min = 2, max = 15) {
+  total = Math.ceil(total);
+  frames.forEach((f) => (f.duration = Math.min(max, Math.max(min, Math.round(Number(f.duration) || 4)))));
+  let diff = total - frames.reduce((s, f) => s + f.duration, 0);
+  for (let guard = 0; diff !== 0 && guard < 10000; guard++) {
+    const cands = frames.filter((f) => (diff > 0 ? f.duration < max : f.duration > min));
+    if (!cands.length) break;
+    const f = cands.sort((a, b) => (diff > 0 ? a.duration - b.duration : b.duration - a.duration))[0];
+    f.duration += diff > 0 ? 1 : -1; diff += diff > 0 ? -1 : 1;
+  }
+}
+
+function recalcTimeline(p) {
+  if (p.mode !== 'song') return;
+  let t = 0;
+  for (const f of p.frames) {
+    f.start = t;
+    const end = t + Number(f.duration || 0);
+    f.lyrics = (p.song?.lyrics || []).filter((l) => l.end > t + 0.05 && l.start < end - 0.05).map((l) => l.text).join(' / ');
+    t = end;
+  }
+}
+
+const lyricsTimeline = (p) => (p.song?.lyrics || []).map((l) => `[${l.start.toFixed(1)}-${l.end.toFixed(1)}] ${l.text}`).join('\n');
+
+/** Fill a request template from engines.json: "{x}" alone keeps the value's type, otherwise string substitution */
+function fillTemplate(tpl, vars) {
+  if (typeof tpl === 'string') {
+    const whole = /^\{(\w+)\}$/.exec(tpl);
+    if (whole) return vars[whole[1]];
+    return tpl.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+  }
+  if (Array.isArray(tpl)) return tpl.map((x) => fillTemplate(x, vars));
+  if (tpl && typeof tpl === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(tpl)) { const val = fillTemplate(v, vars); if (val !== undefined && val !== '') out[k] = val; }
+    return out;
+  }
+  return tpl;
+}
+const DEFAULT_VIDEO_BODY = { image_url: '{image}', prompt: '{prompt}', duration: '{duration}', resolution: '{resolution}' };
+
+/** The exact piece of the song for a lip-sync frame, uploaded to Higgsfield (cached per start/duration) */
+async function higgsfieldAudioUrl(p, f) {
+  const d = Number(f.duration);
+  if (f.audio?.hfUrl && f.audio.start === f.start && f.audio.duration === d && f.audio.segment === p.song.segment) return f.audio.hfUrl;
+  const piece = await assembler.cutAudio(mediaFile(p.song.segment), f.start, d, 'mp3');
+  const hfUrl = await hf.upload(fs.readFileSync(piece.file), 'audio/mpeg');
+  f.audio = { start: f.start, duration: d, segment: p.song.segment, localPath: piece.url, hfUrl };
+  return hfUrl;
+}
+
+const languageCode = (lang = '') => (/עברית|hebrew|^he/i.test(lang) ? 'he' : /english|אנגלית|^en/i.test(lang) ? 'en' : undefined);
+
 const findFrame = (p, fid) => {
   const f = p.frames.find((x) => x.id === fid);
   if (!f) throw err(404, 'Frame not found');
@@ -88,7 +185,7 @@ const findFrame = (p, fid) => {
 
 // ---------- routes ----------
 const routes = [];
-const route = (method, pattern, handler) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
+const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
 route('GET', '/api/config', () => ({
   engines: ENGINES,
@@ -100,7 +197,7 @@ route('GET', '/api/config', () => ({
 }));
 
 route('GET', '/api/projects', () => store.listProjects());
-route('POST', '/api/projects', async (_p, body) => store.createProject(body.title));
+route('POST', '/api/projects', async (_p, body) => store.createProject(body.title, body.mode));
 route('GET', '/api/projects/:id', ({ id }) => store.getProject(id));
 
 // Save manual edits: title, brief, script text, frame fields
@@ -113,13 +210,83 @@ route('PUT', '/api/projects/:id', ({ id }, body) => {
     p.script.approved = false; // an edit cancels the approval
   }
   if (Array.isArray(body.frames)) {
-    const editable = ['description', 'image_prompt', 'motion_prompt', 'camera', 'shot', 'duration', 'voiceover', 'render'];
+    const editable = ['description', 'image_prompt', 'motion_prompt', 'camera', 'shot', 'duration', 'voiceover', 'render', 'lipsync', 'has_character'];
     for (const upd of body.frames) {
       const f = p.frames.find((x) => x.id === upd.id);
       if (!f) continue;
       for (const k of editable) if (upd[k] !== undefined) f[k] = upd[k];
+      if (p.mode === 'song' && upd.duration !== undefined) f.duration = Math.max(1, Math.round(Number(upd.duration) || 1));
     }
   }
+  if (body.autoAssemble !== undefined) p.autoAssemble = !!body.autoAssemble;
+  if (body.character?.description !== undefined) p.character = { ...(p.character || {}), description: body.character.description };
+  if (Array.isArray(body.song?.lyrics) && p.song) {
+    p.song.lyrics = body.song.lyrics
+      .map((l) => ({ start: Number(l.start) || 0, end: Number(l.end) || 0, text: String(l.text || '').trim() }))
+      .filter((l) => l.text).sort((a, b) => a.start - b.start);
+  }
+  recalcTimeline(p);
+  return store.saveProject(p);
+});
+
+// ----- Song (music video) -----
+// Upload: raw bytes in the body, file name in ?name=
+route('POST', '/api/projects/:id/upload/:kind', async ({ id, kind }, buf, url) => {
+  const p = store.getProject(id);
+  const name = url.searchParams.get('name') || 'file';
+  const ext = path.extname(name).slice(1).toLowerCase();
+  if (!buf.length) throw err(400, 'Empty file');
+  if (kind === 'song') {
+    if (!['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'].includes(ext)) throw err(400, 'Unsupported audio file (mp3, wav, m4a, aac, ogg, flac)');
+    if (!HAS_FFMPEG) throw err(400, 'ffmpeg is required to work with songs');
+    const original = store.saveMedia(buf, ext);
+    const { duration } = await assembler.probe(mediaFile(original));
+    if (!duration) throw err(400, 'Could not read the audio file');
+    p.song = { original, name, duration, start: 0, end: duration, segment: null, segmentDuration: 0, lyrics: [] };
+    p.mode = 'song';
+  } else if (kind === 'character') {
+    if (!['png', 'jpg', 'jpeg', 'webp'].includes(ext)) throw err(400, 'Unsupported image (png, jpg, webp)');
+    p.character = { ...(p.character || {}), image: store.saveMedia(buf, ext) };
+  } else throw err(400, 'Unknown upload type');
+  return store.saveProject(p);
+}, { raw: true });
+
+route('DELETE', '/api/projects/:id/character/image', ({ id }) => {
+  const p = store.getProject(id);
+  if (p.character) delete p.character.image;
+  return store.saveProject(p);
+});
+
+async function transcribeSong(p) {
+  const small = await assembler.cutAudio(mediaFile(p.song.segment), 0, p.song.segmentDuration, 'mp3-small');
+  try {
+    p.song.lyrics = await openai.transcribe(fs.readFileSync(small.file), { language: languageCode(p.brief.language) });
+  } finally { fs.rmSync(small.file, { force: true }); }
+  p.song.transcribedAt = new Date().toISOString();
+}
+
+// Choose the part of the song (or all of it). Cuts it, and transcribes the lyrics with timestamps.
+route('POST', '/api/projects/:id/song/segment', async ({ id }, { start = 0, end, transcribe = true }) => {
+  const p = store.getProject(id);
+  if (!p.song) throw err(400, 'Upload a song first');
+  start = Math.max(0, Number(start) || 0);
+  end = Math.min(p.song.duration, Number(end) || p.song.duration);
+  if (end - start < 3) throw err(400, 'The section must be at least 3 seconds long');
+  const seg = await assembler.cutAudio(mediaFile(p.song.original), start, end - start, 'wav');
+  Object.assign(p.song, { start, end, segment: seg.url, segmentDuration: Math.round((end - start) * 100) / 100, lyrics: [] });
+  p.brief.length = `${Math.round(end - start)} seconds (song section)`;
+  // a new section invalidates the old timeline
+  for (const f of p.frames) delete f.audio;
+  if (transcribe && process.env.OPENAI_API_KEY) await transcribeSong(p);
+  recalcTimeline(p);
+  return store.saveProject(p);
+});
+
+route('POST', '/api/projects/:id/song/transcribe', async ({ id }) => {
+  const p = store.getProject(id);
+  if (!p.song?.segment) throw err(400, 'Choose a song section first');
+  await transcribeSong(p);
+  recalcTimeline(p);
   return store.saveProject(p);
 });
 
@@ -129,10 +296,12 @@ route('POST', '/api/projects/:id/chat', async ({ id }, { message }) => {
   if (!message) throw err(400, 'Empty message');
   const b = p.brief;
   const brief = `Project details: format ${b.format}, length ${b.length}, language ${b.language}${b.style ? `, style ${b.style}` : ''}.`
+    + (p.mode === 'song' && p.song?.segment ? `\n\nSONG: "${p.song.name}", section length ${p.song.segmentDuration} seconds.\nLyrics with timestamps (seconds from the start of the section):\n${lyricsTimeline(p) || '(no lyrics yet)'}` : '')
+    + (p.character?.description ? `\n\nThe main character (who sings): ${p.character.description}` : '')
     + (p.script.text ? `\n\nCurrent script (the user may have edited it):\n${p.script.text}` : '');
   p.chat.push({ role: 'user', content: message });
   const reply = await openai.chat([
-    { role: 'system', content: SCRIPT_SYSTEM + '\n\n' + brief },
+    { role: 'system', content: SCRIPT_SYSTEM + (p.mode === 'song' ? '\n\n' + SONG_SCRIPT_EXTRA : '') + '\n\n' + brief },
     ...p.chat.slice(-20),
   ]);
   p.chat.push({ role: 'assistant', content: reply });
@@ -159,17 +328,28 @@ route('POST', '/api/projects/:id/script/unapprove', ({ id }) => {
 route('POST', '/api/projects/:id/storyboard', async ({ id }) => {
   const p = store.getProject(id);
   if (!p.script.approved) throw err(400, 'Approve the script first');
-  const out = JSON.parse(await openai.chat([
+  const song = p.mode === 'song';
+  if (song && !p.song?.segment) throw err(400, 'Choose a song section first');
+  const total = song ? Math.ceil(p.song.segmentDuration) : null;
+  const out = JSON.parse(await openai.chat(song ? [
+    { role: 'system', content: SONG_STORYBOARD_SYSTEM },
+    { role: 'user', content: `Format: ${p.brief.format}. Style: ${p.brief.style || 'free'}.\nTOTAL duration (the frame durations must add up to exactly this): ${total} seconds.`
+      + `\nCharacter: ${p.character?.description || 'as described in the script'}\n\nLyrics timeline (seconds):\n${lyricsTimeline(p) || '(instrumental / no lyrics)'}\n\nScript:\n${p.script.text}` },
+  ] : [
     { role: 'system', content: STORYBOARD_SYSTEM },
     { role: 'user', content: `Format: ${p.brief.format}. Length: ${p.brief.length}. Style: ${p.brief.style || 'free'}.\n\nScript:\n${p.script.text}` },
   ], { json: true }));
   p.frames = (out.frames || []).map((f, i) => ({
     id: store.newId(), index: i, ...f,
     duration: Number(f.duration) || 5,
+    lipsync: song ? !!f.lipsync : false,
+    has_character: f.has_character !== false,
     image: null, imageApproved: false,
     render: null, // { engine, resolution, duration }
     jobs: [],
   }));
+  if (!p.frames.length) throw err(502, 'GPT returned no frames - try again');
+  if (song) { fitDurations(p.frames, total, 2, 15); recalcTimeline(p); }
   p.stage = 'storyboard';
   return store.saveProject(p);
 });
@@ -179,7 +359,14 @@ route('POST', '/api/projects/:id/frames/:fid/image', async ({ id, fid }, { aspec
   const p = store.getProject(id);
   const f = findFrame(p, fid);
   const eng = ENGINES.image;
-  const r = await openai.image(f.image_prompt, { size: eng.aspect_ratios[aspect] || '1024x1024', quality, model: eng.model });
+  const opts = { size: eng.aspect_ratios[aspect] || '1024x1024', quality, model: eng.model };
+  const ref = p.character?.image && f.has_character !== false ? p.character.image : null;
+  const r = ref
+    ? await openai.imageWithReference(
+      `The attached image is the reference for the main character: keep the same face, hair, body and outfit exactly. Create a NEW image for this shot:\n${f.image_prompt}`
+        + (f.lipsync ? '\nThe character is singing: face clearly visible, mouth visible and slightly open, nothing covering the mouth.' : ''),
+      [{ buffer: fs.readFileSync(mediaFile(ref)), type: MIME[path.extname(ref).toLowerCase()] || 'image/png', name: path.basename(ref) }], opts)
+    : await openai.image(f.image_prompt, opts);
   const image = r.buffer ? { localPath: store.saveMedia(r.buffer, 'png') } : { remoteUrl: r.url };
   f.image = { ...image, engine: 'gpt', aspect, createdAt: new Date().toISOString() };
   f.imageApproved = false;
@@ -198,6 +385,7 @@ route('POST', '/api/projects/:id/frames/:fid/approve', ({ id, fid }, { approved 
 route('DELETE', '/api/projects/:id/frames/:fid', ({ id, fid }) => {
   const p = store.getProject(id);
   p.frames = p.frames.filter((x) => x.id !== fid).map((f, i) => ({ ...f, index: i }));
+  recalcTimeline(p);
   return store.saveProject(p);
 });
 
@@ -207,25 +395,34 @@ route('POST', '/api/projects/:id/render', async ({ id }, { frameIds, confirm }) 
   const p = store.getProject(id);
   const targets = p.frames.filter((f) => frameIds?.includes(f.id));
   if (!targets.length) throw err(400, 'No frames selected');
+  const engineFor = (f) => (f.lipsync ? ENGINES.lipsync : ENGINES.video)?.[f.render?.engine];
   for (const f of targets) {
     if (!f.imageApproved) throw err(400, `Frame ${f.index + 1} has not been approved`);
-    const eng = ENGINES.video[f.render?.engine];
-    if (!eng) throw err(400, `Frame ${f.index + 1}: no render engine selected`);
+    const eng = engineFor(f);
+    if (!eng) throw err(400, `Frame ${f.index + 1}: no ${f.lipsync ? 'lip-sync' : 'render'} engine selected`);
     if (!eng.resolutions.includes(f.render.resolution)) throw err(400, `Frame ${f.index + 1}: resolution not supported by ${eng.label}`);
+    if (f.lipsync) {
+      if (!p.song?.segment) throw err(400, 'Lip-sync needs a song section');
+      if (f.duration < eng.min || f.duration > eng.max) throw err(400, `Frame ${f.index + 1}: ${eng.label} supports ${eng.min}-${eng.max} seconds (frame is ${f.duration})`);
+    }
   }
   const results = [];
   for (const f of targets) {
-    const eng = ENGINES.video[f.render.engine];
+    const eng = engineFor(f);
     let body;
     try {
-      body = {
-        image_url: await higgsfieldImageUrl(f), // uploaded to Higgsfield automatically
-        prompt: [f.motion_prompt, f.camera && f.camera !== 'static' ? `Camera: ${f.camera}.` : ''].filter(Boolean).join(' '),
-        duration: Number(f.render.duration) || eng.durations[0],
+      const vars = {
+        image: await higgsfieldImageUrl(f), // uploaded to Higgsfield automatically
+        audio: f.lipsync ? await higgsfieldAudioUrl(p, f) : undefined, // exact piece of the song for this frame
+        prompt: [f.motion_prompt, f.camera && f.camera !== 'static' ? `Camera: ${f.camera}.` : '',
+          f.lipsync ? 'The character sings the lyrics with precise lip-sync to the audio, natural expressive singing.' : ''].filter(Boolean).join(' '),
+        duration: f.lipsync ? Number(f.duration) : Number(f.render.duration) || eng.durations[0],
         resolution: f.render.resolution,
+        aspect: f.image?.aspect,
       };
+      body = fillTemplate(eng.body || DEFAULT_VIDEO_BODY, vars);
       const sub = await hf.submit(eng.path, body);
-      f.jobs.push({ requestId: sub.requestId, statusUrl: sub.statusUrl, engine: f.render.engine, resolution: body.resolution, duration: body.duration, status: 'queued', url: null, createdAt: new Date().toISOString() });
+      f.jobs.push({ requestId: sub.requestId, statusUrl: sub.statusUrl, engine: f.render.engine, lipsync: !!f.lipsync, resolution: vars.resolution, duration: vars.duration, status: 'queued', url: null, createdAt: new Date().toISOString() });
       results.push({ frame: f.index + 1, ok: true });
     } catch (e) {
       f.jobs.push({ engine: f.render.engine, status: 'failed', error: e.message, createdAt: new Date().toISOString() });
@@ -247,28 +444,49 @@ route('POST', '/api/projects/:id/render/refresh', async ({ id }) => {
       if (st.url) j.url = st.url;
     } catch (e) { j.lastError = e.message; }
   }
-  return store.saveProject(p);
+  store.saveProject(p);
+  // Music video: when every frame has a finished clip, join everything to the song automatically
+  if (p.mode === 'song' && p.autoAssemble !== false && HAS_FFMPEG && p.song?.segment && p.final?.status !== 'processing' && p.frames.length
+    && p.frames.every((f) => f.jobs.some((j) => j.status === 'completed' && j.url))) {
+    const items = p.frames.map((f) => ({ frameId: f.id, jobIndex: f.jobs.map((j, i) => [j, i]).filter(([j]) => j.status === 'completed' && j.url).pop()[1] }));
+    const sig = items.map((x) => `${x.frameId}:${x.jobIndex}:${findFrame(p, x.frameId).duration}`).join('|') + '|' + p.song.segment;
+    if (p.final?.autoSig !== sig) {
+      try {
+        startAssemble(p, { items, aspect: p.final?.settings?.aspect || p.frames[0].image?.aspect || '9:16', resolution: p.final?.settings?.resolution || '1080p' });
+        p.final.autoSig = sig;
+        store.saveProject(p);
+      } catch (e) { console.error('auto-assemble:', e.message); }
+    }
+  }
+  return p;
 });
 
 // Stage 4: join the clips into one video (local ffmpeg, no credits)
 // items: [{ frameId, jobIndex }] in the order they should appear
-route('POST', '/api/projects/:id/assemble', ({ id }, { items, aspect = '9:16', resolution = '1080p', transition = 'cut', fadeDuration = 0.5 }) => {
+// Song projects: items = every frame in timeline order, jobIndex null = use the still image; the song is the soundtrack.
+function startAssemble(p, { items, aspect = '9:16', resolution = '1080p', transition = 'cut', fadeDuration = 0.5 }) {
   if (!HAS_FFMPEG) throw err(400, 'ffmpeg is not installed on this computer');
-  const p = store.getProject(id);
   if (p.final?.status === 'processing') throw err(409, 'A video is already being joined - wait for it to finish');
   if (!Array.isArray(items) || !items.length) throw err(400, 'No clips selected');
   if (!assembler.SIZES[aspect]?.[resolution]) throw err(400, 'Unsupported aspect ratio or resolution');
+  const song = p.mode === 'song' && p.song?.segment;
   const clips = items.map(({ frameId, jobIndex }) => {
     const f = findFrame(p, frameId);
+    if (song && (jobIndex === null || jobIndex === undefined)) {
+      const img = f.image?.localPath || f.image?.remoteUrl;
+      if (!img) throw err(400, `Frame ${f.index + 1} has no clip and no image`);
+      return { image: img, duration: f.duration };
+    }
     const j = f.jobs[jobIndex];
     if (!j || j.status !== 'completed' || !j.url) throw err(400, `Frame ${f.index + 1}: the selected take has not finished rendering`);
-    return j.url;
+    return song ? { url: j.url, duration: f.duration } : j.url;
   });
-  const settings = { aspect, resolution, transition, fadeDuration, items };
-  p.final = { status: 'processing', settings, startedAt: new Date().toISOString(), history: p.final?.history || [] };
+  const settings = song ? { aspect, resolution, transition: 'cut', items, song: true } : { aspect, resolution, transition, fadeDuration, items };
+  p.final = { ...(p.final || {}), status: 'processing', settings, startedAt: new Date().toISOString(), error: null, history: p.final?.history || [] };
   store.saveProject(p);
+  const id = p.id;
 
-  assembler.assemble(clips, settings).then((out) => {
+  (song ? assembler.assembleToSong(clips, mediaFile(p.song.segment), settings) : assembler.assemble(clips, settings)).then((out) => {
     const q = store.getProject(id);
     q.final = { ...q.final, status: 'done', ...out, finishedAt: new Date().toISOString(), error: null };
     q.final.history = [{ url: out.url, duration: out.duration, settings, createdAt: q.final.finishedAt }, ...(q.final.history || [])].slice(0, 10);
@@ -280,7 +498,9 @@ route('POST', '/api/projects/:id/assemble', ({ id }, { items, aspect = '9:16', r
     store.saveProject(q);
   });
   return p;
-});
+}
+
+route('POST', '/api/projects/:id/assemble', ({ id }, body) => startAssemble(store.getProject(id), body));
 
 // ---------- server ----------
 const server = http.createServer(async (req, res) => {
@@ -294,14 +514,14 @@ const server = http.createServer(async (req, res) => {
       for (const r of routes) {
         const m = r.method === req.method && url.pathname.match(r.re);
         if (m) {
-          const body = ['POST', 'PUT'].includes(req.method) ? await readBody(req) : {};
-          return send(res, 200, await r.handler(m.groups || {}, body));
+          const body = r.raw ? await readRaw(req) : ['POST', 'PUT'].includes(req.method) ? await readBody(req) : {};
+          return send(res, 200, await r.handler(m.groups || {}, body, url));
         }
       }
       return send(res, 404, { error: 'Not found' });
     }
-    if (url.pathname.startsWith('/media/') && serveFile(res, store.MEDIA_DIR, url.pathname.slice(7))) return;
-    if (serveFile(res, PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname)) return;
+    if (url.pathname.startsWith('/media/') && serveFile(req, res, store.MEDIA_DIR, url.pathname.slice(7))) return;
+    if (serveFile(req, res, PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname)) return;
     res.writeHead(404).end('Not found');
   } catch (e) {
     if (!e.status || e.status >= 500) console.error(e);

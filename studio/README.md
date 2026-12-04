@@ -16,6 +16,21 @@ choose the render engine and resolution, and only after your approval does it se
 
 The server rejects a render without explicit approval or for an unapproved frame (protection for your credits).
 
+## 🎤 Music video with lip-sync ("+ 🎤 Song clip" button)
+1. **Song and character** – upload the song, choose all of it or a section (start/end from the player, or type them in) →
+   the lyrics are transcribed automatically with timestamps (GPT Whisper), and you can fix them. Upload an image of your character and describe it –
+   it is used as the reference in every frame, so the character looks the same throughout the clip.
+2. **Script** – GPT already knows the song, the lyrics and the timing ("🪄 Write me a script from the song" button).
+3. **Storyboard** – "🪄 Build everything automatically": breaks the section into frames that add up exactly to its length (whole seconds), marks each frame
+   as **🎤 singing** (lip-sync) or a background shot, and generates all the images. You review and approve.
+4. **Render** – for each singing frame, the app cuts exactly that frame's piece of the song, uploads it to Higgsfield together with the image,
+   and sends both to the lip-sync engine (Wan 2.7 / Seedance 2.0). Regular frames go to the regular engines. The approval screen works as before.
+5. **Final video** – when all the clips are ready it joins them **automatically** with the original song as the soundtrack. Each clip is trimmed
+   to exactly its time slot, so the lip-sync stays in sync.
+
+> ⚠️ The lip-sync model names on the Higgsfield API (`path` and `body` under `lipsync` in `engines.json`) are not verified –
+> check them in your Higgsfield account and adjust if needed. Each lip-sync clip is limited to the engine's lengths (for example 2–15 seconds).
+
 ## Install
 Requires Node.js 20.12 or later and **ffmpeg** (for joining the clips). No other dependencies.
 - Mac: `brew install ffmpeg` · Windows: `winget install ffmpeg` · Linux: `sudo apt install ffmpeg`

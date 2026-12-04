@@ -20,7 +20,7 @@ export const SIZES = {
   '1:1': { '720p': [720, 720], '1080p': [1080, 1080] },
 };
 
-function run(cmd, args) {
+export function run(cmd, args) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args);
     let out = '', errOut = '';
@@ -31,10 +31,10 @@ function run(cmd, args) {
   });
 }
 
-/** Local copy of a clip (downloaded once and cached) */
-async function localClip(url) {
-  if (url.startsWith('/media/')) return path.join(MEDIA_DIR, url.slice(7));
-  const file = path.join(CLIPS_DIR, crypto.createHash('sha1').update(url).digest('hex') + '.mp4');
+/** Local copy of a clip or image (downloaded once and cached) */
+export async function localFile(url, ext = '.mp4') {
+  if (url.startsWith('/media/')) return path.join(MEDIA_DIR, path.basename(url));
+  const file = path.join(CLIPS_DIR, crypto.createHash('sha1').update(url).digest('hex') + ext);
   if (fs.existsSync(file)) return file;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Could not download a clip (${res.status})`);
@@ -42,7 +42,7 @@ async function localClip(url) {
   return file;
 }
 
-async function probe(file) {
+export async function probe(file) {
   const out = JSON.parse(await run(FFPROBE(), ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file]));
   return {
     duration: Number(out.format?.duration) || 0,
@@ -58,7 +58,7 @@ export async function assemble(clips, { aspect = '9:16', resolution = '1080p', t
   if (!clips.length) throw new Error('No clips to join');
   const [W, H] = SIZES[aspect]?.[resolution] || SIZES['9:16']['1080p'];
   const files = [];
-  for (const url of clips) files.push(await localClip(url));
+  for (const url of clips) files.push(await localFile(url));
   const info = [];
   for (const f of files) info.push(await probe(f));
   if (info.some((i) => i.duration <= 0)) throw new Error('One of the clips is invalid (duration 0)');
@@ -101,5 +101,53 @@ export async function assemble(clips, { aspect = '9:16', resolution = '1080p', t
     outFile,
   ]);
   const total = (await probe(outFile)).duration;
+  return { url: `/media/${name}`, duration: Math.round(total * 10) / 10, width: W, height: H };
+}
+
+// ---------- song / music-video helpers ----------
+
+/** Cut [start, start+duration] from an audio file. format: 'wav' (master) | 'mp3' (upload) | 'mp3-small' (transcription) */
+export async function cutAudio(src, start, duration, format = 'mp3') {
+  const ext = format === 'wav' ? 'wav' : 'mp3';
+  const name = `audio_${crypto.randomBytes(5).toString('hex')}.${ext}`;
+  const codec = {
+    wav: ['-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2'],
+    mp3: ['-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '2'],
+    'mp3-small': ['-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '16000', '-ac', '1'],
+  }[format];
+  await run(FFMPEG(), ['-y', '-i', src, '-ss', String(start), '-t', String(duration), '-vn', ...codec, path.join(MEDIA_DIR, name)]);
+  return { url: `/media/${name}`, file: path.join(MEDIA_DIR, name) };
+}
+
+/**
+ * Music video: lay the clips on the song's timeline and use the song as the only soundtrack.
+ * items: [{ url, duration }] or [{ image, duration }] (a still for frames that have no clip yet), in timeline order.
+ * Each clip is trimmed (or its last frame held) to exactly `duration`, so the picture stays in sync with the song.
+ */
+export async function assembleToSong(items, songFile, { aspect = '9:16', resolution = '1080p' } = {}) {
+  if (!items.length) throw new Error('No frames to join');
+  const [W, H] = SIZES[aspect]?.[resolution] || SIZES['9:16']['1080p'];
+  const args = ['-y'];
+  const parts = [];
+  for (const [i, it] of items.entries()) {
+    const d = Number(it.duration);
+    if (it.url) args.push('-i', await localFile(it.url));
+    else args.push('-loop', '1', '-framerate', '30', '-t', String(d), '-i', await localFile(it.image, '.png'));
+    parts.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p,`
+      + `tpad=stop_mode=clone:stop_duration=${d},trim=0:${d},setpts=PTS-STARTPTS,settb=AVTB[v${i}]`);
+  }
+  parts.push(`${items.map((_, i) => `[v${i}]`).join('')}concat=n=${items.length}:v=1:a=0[vout]`);
+  args.push('-i', songFile);
+  const song = await probe(songFile);
+  const total = Math.min(items.reduce((s, it) => s + Number(it.duration), 0), song.duration);
+  const name = `final_${crypto.randomBytes(5).toString('hex')}.mp4`;
+  await run(FFMPEG(), [
+    ...args,
+    '-filter_complex', parts.join(';'),
+    '-map', '[vout]', '-map', `${items.length}:a`, '-t', total.toFixed(3),
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
+    '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart',
+    path.join(MEDIA_DIR, name),
+  ]);
   return { url: `/media/${name}`, duration: Math.round(total * 10) / 10, width: W, height: H };
 }

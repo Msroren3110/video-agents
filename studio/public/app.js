@@ -18,6 +18,10 @@ function toast(msg, isErr) {
   clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = 'none'), isErr ? 7000 : 3000);
 }
 
+const fmtT = (t) => { t = Math.max(0, Number(t) || 0); const m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(1).padStart(4, '0')}`; };
+const parseT = (v) => { const m = String(v).trim().match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/); return m ? Number(m[1] || 0) * 60 + Number(m[2]) : NaN; };
+const isSong = () => project?.mode === 'song';
+
 async function busy(btn, fn) {
   const old = btn?.innerHTML;
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin">⏳</span> ' + old; }
@@ -37,13 +41,19 @@ async function init() {
     project = await api('POST', '/api/projects', { title });
     view = 'script'; await loadList(); render();
   };
+  $('#newSong').onclick = async () => {
+    const title = prompt('שם הקליפ:', 'קליפ לשיר');
+    if (title === null) return;
+    project = await api('POST', '/api/projects', { title, mode: 'song' });
+    view = 'song'; await loadList(); render();
+  };
   await loadList();
 }
 
 async function loadList() {
   const list = await api('GET', '/api/projects');
   $('#projects').innerHTML = list.map((p) => `<li data-id="${p.id}" class="${project?.id === p.id ? 'active' : ''}">${esc(p.title)}
-    <small>${{ script: 'תסריט', storyboard: 'סטוריבורד', render: 'רינדור' }[p.stage] || ''} · ${new Date(p.updatedAt).toLocaleDateString('he-IL')}</small></li>`).join('');
+    <small>${{ song: '🎤 שיר', script: 'תסריט', storyboard: 'סטוריבורד', render: 'רינדור' }[p.stage] || ''} · ${new Date(p.updatedAt).toLocaleDateString('he-IL')}</small></li>`).join('');
   $('#projects').querySelectorAll('li').forEach((li) => (li.onclick = async () => {
     project = await api('GET', `/api/projects/${li.dataset.id}`);
     view = project.stage; selected.clear(); await loadList(); render();
@@ -61,18 +71,139 @@ function render() {
   const p = project;
   const anyImgApproved = p.frames.some((f) => f.imageApproved);
   const anyClip = p.frames.some((f) => f.jobs?.some((j) => j.status === 'completed' && j.url));
+  const song = p.mode === 'song', n = song ? 1 : 0;
+  const songReady = !song || !!p.song?.segment;
+  if (view === 'song' && !song) view = 'script';
   main.innerHTML = `
     <input class="title-input" id="title" value="${esc(p.title)}">
     <div class="steps">
-      <button data-v="script" class="${view === 'script' ? 'cur' : ''} ${p.script.approved ? 'done' : ''}">1. תסריט</button>
-      <button data-v="storyboard" class="${view === 'storyboard' ? 'cur' : ''} ${p.frames.length && p.frames.every((f) => f.imageApproved) ? 'done' : ''}" ${p.script.approved ? '' : 'disabled'}>2. סטוריבורד + הנפשה</button>
-      <button data-v="render" class="${view === 'render' ? 'cur' : ''}" ${anyImgApproved ? '' : 'disabled'}>3. רינדור</button>
-      <button data-v="final" class="${view === 'final' ? 'cur' : ''} ${p.final?.status === 'done' ? 'done' : ''}" ${anyClip ? '' : 'disabled'}>4. סרטון סופי</button>
+      ${song ? `<button data-v="song" class="${view === 'song' ? 'cur' : ''} ${p.song?.segment ? 'done' : ''}">1. 🎤 שיר ודמות</button>` : ''}
+      <button data-v="script" class="${view === 'script' ? 'cur' : ''} ${p.script.approved ? 'done' : ''}" ${songReady ? '' : 'disabled'}>${1 + n}. תסריט</button>
+      <button data-v="storyboard" class="${view === 'storyboard' ? 'cur' : ''} ${p.frames.length && p.frames.every((f) => f.imageApproved) ? 'done' : ''}" ${p.script.approved ? '' : 'disabled'}>${2 + n}. סטוריבורד + הנפשה</button>
+      <button data-v="render" class="${view === 'render' ? 'cur' : ''}" ${anyImgApproved ? '' : 'disabled'}>${3 + n}. רינדור</button>
+      <button data-v="final" class="${view === 'final' ? 'cur' : ''} ${p.final?.status === 'done' ? 'done' : ''}" ${anyClip || (song && anyImgApproved) ? '' : 'disabled'}>${4 + n}. סרטון סופי</button>
     </div>
     <div id="stage"></div>`;
   $('#title').onchange = async (e) => { await save({ title: e.target.value }); loadList(); };
   main.querySelectorAll('.steps button').forEach((b) => (b.onclick = () => { view = b.dataset.v; render(); }));
-  ({ script: renderScript, storyboard: renderStoryboard, render: renderRender, final: renderFinal })[view]($('#stage'));
+  ({ song: renderSong, script: renderScript, storyboard: renderStoryboard, render: renderRender, final: renderFinal })[view]($('#stage'));
+}
+
+// ---------- stage 0 (music video): song + character ----------
+async function uploadFile(kind, file) {
+  const res = await fetch(`/api/projects/${project.id}/upload/${kind}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  project = data;
+}
+
+let songSel = null; // { projectId, start, end } - selection being edited
+
+function renderSong(el) {
+  const p = project, s = p.song, ch = p.character || {};
+  if (s && songSel?.projectId !== p.id) songSel = { projectId: p.id, start: s.start, end: s.end };
+  const len = s ? songSel.end - songSel.start : 0;
+  const dirty = s && (Math.abs(songSel.start - s.start) > 0.01 || Math.abs(songSel.end - s.end) > 0.01 || !s.segment);
+
+  el.innerHTML = `
+    <div class="panel">
+      <h3>🎵 השיר</h3>
+      ${!s ? `<p style="color:var(--muted)">העלה את השיר (mp3 / wav / m4a). אחר כך תבחר אם להשתמש בכולו או רק בחלק ממנו.</p>
+        <input type="file" id="songFile" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac">` : `
+        <div class="row" style="justify-content:space-between"><strong>${esc(s.name)}</strong><span class="badge">אורך השיר: ${fmtT(s.duration)}</span></div>
+        <audio id="orig" src="${esc(s.original)}" controls style="width:100%;margin:10px 0"></audio>
+        <div class="toolbar">
+          <label>התחלה</label><input id="selStart" value="${fmtT(songSel.start)}" size="7" class="ltr">
+          <button class="small" id="setStart">⏱ מהמיקום הנוכחי</button>
+          <label>סוף</label><input id="selEnd" value="${fmtT(songSel.end)}" size="7" class="ltr">
+          <button class="small" id="setEnd">⏱ מהמיקום הנוכחי</button>
+          <button class="small" id="whole">כל השיר</button>
+          <button class="small" id="playSel">▶ השמע את הקטע</button>
+          <span class="badge ${len < 3 ? 'bad' : ''}">אורך הקטע: ${fmtT(len)}</span>
+        </div>
+        <div class="row">
+          <label class="check" style="margin:0"><input type="checkbox" id="doTranscribe" checked ${config.keys.openai ? '' : 'disabled'}> תמלל את המילים אוטומטית (GPT)</label>
+          <span style="flex:1"></span>
+          <button id="saveSeg" class="${dirty ? 'primary' : ''}" ${len < 3 ? 'disabled' : ''}>✂️ ${s.segment ? 'עדכן קטע' : 'השתמש בקטע הזה'}</button>
+          <label class="small" style="cursor:pointer;color:var(--muted)">החלף שיר <input type="file" id="songFile" accept="audio/*" style="display:none"></label>
+        </div>
+        ${s.segment ? `<div style="margin-top:10px"><small style="color:var(--muted)">הקטע שנבחר (<bdi dir="ltr">${fmtT(s.start)}–${fmtT(s.end)}</bdi>):</small>
+          <audio src="${esc(s.segment)}" controls style="width:100%"></audio></div>` : ''}
+        ${s.segment && dirty ? '<small style="color:var(--warn)">שינית את הבחירה — לחץ "עדכן קטע" כדי להחיל אותה.</small>' : ''}`}
+    </div>
+
+    ${s?.segment ? `<div class="panel">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">📝 מילים ותזמון</h3>
+        <div class="row"><button class="small" id="retranscribe" ${config.keys.openai ? '' : 'disabled'}>🎙 תמלל מחדש</button><button class="small" id="addLine">+ שורה</button><button class="small ok" id="saveLyrics">שמור מילים</button></div>
+      </div>
+      <small style="color:var(--muted)">הזמנים הם מתחילת הקטע. התמלול האוטומטי לא תמיד מדויק בשירים — תקן את המילים אם צריך. התזמון קובע איפה מחליפים שוט.</small>
+      <table id="lyrics">${(s.lyrics || []).map((l) => `<tr>
+        <td style="width:80px"><input class="ltr ls" value="${l.start}" size="5"></td><td style="width:80px"><input class="ltr le" value="${l.end}" size="5"></td>
+        <td><input class="lt" value="${esc(l.text)}" style="width:100%"></td><td style="width:40px"><button class="small del">✕</button></td></tr>`).join('')
+        || '<tr><td colspan="4" style="color:var(--muted)">אין מילים (קטע אינסטרומנטלי או שלא תומלל). אפשר להוסיף שורות ידנית.</td></tr>'}</table>
+    </div>` : ''}
+
+    <div class="panel">
+      <h3>🧑‍🎤 הדמות ששרה</h3>
+      <div class="split">
+        <div>
+          ${ch.image ? `<img src="${esc(ch.image)}" style="max-width:100%;max-height:260px;border-radius:8px;display:block">
+            <button class="small" id="rmChar" style="margin-top:6px">הסר תמונה</button>`
+            : '<p style="color:var(--muted)">העלה תמונה של הדמות שיצרת. היא תשמש כרפרנס בכל הפריימים, כדי שהדמות תיראה אותו דבר לאורך כל הקליפ.</p>'}
+          <label style="display:block;margin-top:8px">${ch.image ? 'החלף תמונה' : 'העלה תמונה'}: <input type="file" id="charFile" accept="image/png,image/jpeg,image/webp"></label>
+        </div>
+        <div class="field"><label>תיאור הדמות (פנים, שיער, בגדים, סגנון)</label>
+          <textarea id="charDesc" rows="8" placeholder="למשל: זמרת בת 25, שיער שחור מתולתל ארוך, מעיל עור אדום, עגילי זהב, איפור ניאון...">${esc(ch.description || '')}</textarea></div>
+      </div>
+    </div>
+    ${s?.segment ? '<button class="primary" id="toScript">המשך לתסריט ⬅</button>' : ''}`;
+
+  // song upload
+  el.querySelectorAll('#songFile').forEach((inp) => (inp.onchange = () => busy(null, async () => {
+    const file = inp.files[0]; if (!file) return;
+    if (s && !confirm('להחליף את השיר? הבחירה והמילים הקיימות יימחקו.')) return;
+    toast('מעלה את השיר...'); await uploadFile('song', file); songSel = null; render(); loadList();
+  })));
+  if (s) {
+    const a = $('#orig');
+    const setSel = (k, v) => { if (!isNaN(v)) { songSel[k] = Math.min(s.duration, Math.max(0, v)); if (songSel.end <= songSel.start) songSel.end = Math.min(s.duration, songSel.start + 3); } render(); };
+    $('#selStart').onchange = (e) => setSel('start', parseT(e.target.value));
+    $('#selEnd').onchange = (e) => setSel('end', parseT(e.target.value));
+    $('#setStart').onclick = () => setSel('start', Math.round(a.currentTime * 10) / 10);
+    $('#setEnd').onclick = () => setSel('end', Math.round(a.currentTime * 10) / 10);
+    $('#whole').onclick = () => { songSel.start = 0; songSel.end = s.duration; render(); };
+    $('#playSel').onclick = () => {
+      a.currentTime = songSel.start; a.play();
+      a.ontimeupdate = () => { if (a.currentTime >= songSel.end) { a.pause(); a.ontimeupdate = null; } };
+    };
+    $('#saveSeg').onclick = () => busy($('#saveSeg'), async () => {
+      if (s.segment && project.frames.length && !confirm('שינוי הקטע משנה את התזמון. כדאי ליצור מחדש את הסטוריבורד אחרי זה. להמשיך?')) return;
+      project = await api('POST', `/api/projects/${p.id}/song/segment`, { start: songSel.start, end: songSel.end, transcribe: $('#doTranscribe').checked });
+      toast(project.song.lyrics.length ? `נשמר ✓ תומללו ${project.song.lyrics.length} שורות` : 'הקטע נשמר ✓'); render(); loadList();
+    });
+  }
+  // lyrics
+  const readLyrics = () => [...el.querySelectorAll('#lyrics tr')].filter((tr) => tr.querySelector('.lt'))
+    .map((tr) => ({ start: Number(tr.querySelector('.ls').value), end: Number(tr.querySelector('.le').value), text: tr.querySelector('.lt').value }));
+  if (s?.segment) {
+    el.querySelectorAll('#lyrics .del').forEach((b) => (b.onclick = () => b.closest('tr').remove()));
+    $('#addLine').onclick = () => {
+      const rows = readLyrics(); const last = rows[rows.length - 1];
+      project.song.lyrics = [...rows, { start: last ? last.end : 0, end: Math.min(s.segmentDuration, (last ? last.end : 0) + 3), text: '...' }];
+      render();
+    };
+    $('#saveLyrics').onclick = () => busy($('#saveLyrics'), async () => { await save({ song: { lyrics: readLyrics() } }); toast('המילים נשמרו'); render(); });
+    $('#retranscribe').onclick = () => busy($('#retranscribe'), async () => {
+      if (s.lyrics?.length && !confirm('התמלול יחליף את המילים הנוכחיות. להמשיך?')) return;
+      project = await api('POST', `/api/projects/${p.id}/song/transcribe`); render();
+    });
+    $('#toScript').onclick = () => { view = 'script'; render(); };
+  }
+  // character
+  $('#charFile').onchange = (e) => busy(null, async () => { const f = e.target.files[0]; if (f) { await uploadFile('character', f); render(); } });
+  $('#rmChar') && ($('#rmChar').onclick = async () => { project = await api('DELETE', `/api/projects/${p.id}/character/image`); render(); });
+  $('#charDesc').onchange = (e) => save({ character: { description: e.target.value } }).then(() => toast('נשמר'));
 }
 
 // ---------- stage 1: script ----------
@@ -93,8 +224,9 @@ function renderScript(el) {
         <h3>כתיבה עם GPT</h3>
         <div class="chat" id="chat">${p.chat.map((m, i) => `<div class="msg ${m.role}">${esc(m.content)}${m.role === 'assistant' ? `<button class="small use" data-i="${i}">⬅ העבר לתסריט</button>` : ''}</div>`).join('') || '<div class="empty">ספר ל-GPT מה אתה רוצה ליצור: רעיון, שיר, מוצר, מסר...</div>'}</div>
         <div class="row" style="margin-top:10px">
-          <textarea id="msg" rows="3" placeholder="למשל: קליפ לשיר שלי על נסיעה בלילה בתל אביב, אווירה נוסטלגית..."></textarea>
+          <textarea id="msg" rows="3" placeholder="${p.mode === 'song' ? 'למשל: הדמות שרה על גג בתל אביב בשקיעה, ובפזמון עוברים למועדון ניאון...' : 'למשל: קליפ לשיר שלי על נסיעה בלילה בתל אביב, אווירה נוסטלגית...'}"></textarea>
           <button id="send" class="primary">שלח</button>
+          ${p.mode === 'song' && !p.script.approved ? '<button id="autoScript">🪄 כתוב לי תסריט לפי השיר</button>' : ''}
         </div>
       </div>
       <div class="panel">
@@ -122,6 +254,11 @@ function renderScript(el) {
     render();
   });
   $('#send').onclick = send;
+  $('#autoScript') && ($('#autoScript').onclick = () => {
+    $('#msg').value = ($('#msg').value.trim() ? $('#msg').value.trim() + '\n\n' : '')
+      + 'כתוב תסריט מלא לקליפ לפי השיר, צמוד לתזמון של המילים: לכל סצנה טווח זמן, שורת המילים, מה רואים, והאם הדמות שרה למצלמה (תיאום שפתיים) או שזה שוט אווירה.';
+    send();
+  });
   $('#msg').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); };
   el.querySelectorAll('.use').forEach((b) => (b.onclick = () => {
     if (p.script.approved) return toast('בטל אישור כדי לערוך את התסריט', true);
@@ -146,10 +283,16 @@ const CAMERAS = ['static', 'push in', 'pull out', 'pan left', 'pan right', 'tilt
 function renderStoryboard(el) {
   const p = project;
   const eng = config.engines.image;
+  const song = p.mode === 'song';
+  const sum = p.frames.reduce((a, f) => a + Number(f.duration || 0), 0);
+  const target = song ? Math.ceil(p.song?.segmentDuration || 0) : 0;
   el.innerHTML = `
     <div class="panel">
       <div class="toolbar">
         <button id="genSb" class="${p.frames.length ? '' : 'primary'}">${p.frames.length ? '↻ פרק מחדש לפריימים' : '✨ צור סטוריבורד מהתסריט'}</button>
+        ${song ? `<button id="autoAll" class="primary">🪄 צור הכל אוטומטית</button>
+          <span class="badge ${sum === target ? 'ok' : 'bad'}">⏱ ${sum} / ${target} שנ׳ ${sum === target ? '✓' : '— לא תואם לאורך השיר'}</span>
+          <span class="badge">🎤 ${p.frames.filter((f) => f.lipsync).length} שוטים עם שירה</span>` : ''}
         <span style="flex:1"></span>
         <span class="badge">🖼 תמונות דרך GPT</span>
         <label>יחס</label>
@@ -158,7 +301,8 @@ function renderStoryboard(el) {
         <button id="genAll" ${p.frames.length ? '' : 'disabled'}>🖼 צור תמונות לכל הפריימים החסרים</button>
         <button id="approveAll" ${p.frames.some((f) => f.image && !f.imageApproved) ? '' : 'disabled'}>✓ אשר את כל התמונות</button>
       </div>
-      <small style="color:var(--muted)">ערוך את הפרומפטים לפני יצירת תמונה. כל פריים צריך אישור לפני שאפשר לשלוח אותו לרינדור.</small>
+      <small style="color:var(--muted)">ערוך את הפרומפטים לפני יצירת תמונה. כל פריים צריך אישור לפני שאפשר לשלוח אותו לרינדור.
+        ${song ? `<br>🪄 "צור הכל אוטומטית" מחלק את השיר לפריימים ויוצר את כל התמונות${p.character?.image ? ' (עם תמונת הדמות שלך כרפרנס)' : ''}. אחר כך אתה עובר על התמונות ומאשר.` : ''}</small>
     </div>
     <div class="frames">${p.frames.map(frameCard).join('')}</div>
     ${p.frames.some((f) => f.imageApproved) ? '<div style="margin-top:16px"><button class="primary" id="toRender">המשך לרינדור ⬅</button></div>' : ''}`;
@@ -171,14 +315,22 @@ function renderStoryboard(el) {
     if (p.frames.length && !confirm('זה יחליף את כל הפריימים הקיימים (כולל תמונות). להמשיך?')) return;
     project = await api('POST', `/api/projects/${p.id}/storyboard`); render();
   });
-  $('#genAll').onclick = () => busy($('#genAll'), async () => {
+  const genMissing = async () => {
     const todo = project.frames.filter((f) => !f.image);
-    for (const f of todo) {
-      toast(`יוצר תמונה לפריים ${f.index + 1}...`);
+    for (const [k, f] of todo.entries()) {
+      toast(`יוצר תמונה ${k + 1} מתוך ${todo.length} (פריים ${f.index + 1})...`);
       project = await api('POST', `/api/projects/${p.id}/frames/${f.id}/image`, imgSettings);
     }
     render();
-  });
+  };
+  $('#genAll').onclick = () => busy($('#genAll'), genMissing);
+  $('#autoAll') && ($('#autoAll').onclick = () => busy($('#autoAll'), async () => {
+    if (project.frames.length && !confirm('ליצור מחדש את הסטוריבורד ואת כל התמונות?')) return;
+    toast('מחלק את השיר לפריימים...');
+    project = await api('POST', `/api/projects/${p.id}/storyboard`); render();
+    await genMissing();
+    toast('הכל מוכן — עבור על התמונות ואשר 👀');
+  }));
   $('#approveAll').onclick = () => busy($('#approveAll'), async () => {
     for (const f of project.frames.filter((x) => x.image && !x.imageApproved))
       project = await api('POST', `/api/projects/${p.id}/frames/${f.id}/approve`, { approved: true });
@@ -188,8 +340,10 @@ function renderStoryboard(el) {
   el.querySelectorAll('.frame').forEach((card) => {
     const fid = card.dataset.id;
     card.querySelectorAll('[data-k]').forEach((inp) => (inp.onchange = () => {
-      const v = inp.dataset.k === 'duration' ? Number(inp.value) : inp.value;
-      save({ frames: [{ id: fid, [inp.dataset.k]: v }] }).catch((e) => toast(e.message, true));
+      const k = inp.dataset.k;
+      save({ frames: [{ id: fid, [k]: fieldVal(inp) }] })
+        .then(() => { if (song && ['duration', 'lipsync', 'has_character'].includes(k)) render(); }) // timeline changed
+        .catch((e) => toast(e.message, true));
     }));
     const act = (name, fn) => { const b = card.querySelector(`[data-a="${name}"]`); if (b) b.onclick = () => busy(b, fn); };
     act('img', async () => {
@@ -204,9 +358,11 @@ function renderStoryboard(el) {
 
 async function flushCard(card, id) {
   const patch = { id };
-  card.querySelectorAll('[data-k]').forEach((i) => (patch[i.dataset.k] = i.dataset.k === 'duration' ? Number(i.value) : i.value));
+  card.querySelectorAll('[data-k]').forEach((i) => (patch[i.dataset.k] = fieldVal(i)));
   await save({ frames: [patch] });
 }
+
+const fieldVal = (i) => (i.type === 'checkbox' ? i.checked : i.dataset.k === 'duration' ? Number(i.value) : i.value);
 
 function imgSrc(f) { return f.image?.localPath || f.image?.remoteUrl; }
 
@@ -217,6 +373,12 @@ function frameCard(f) {
     <div class="body">
       <div class="head"><strong>פריים ${f.index + 1} · ${esc(f.scene || '')}</strong>
         ${locked ? '<span class="badge ok">✓ מאושר</span>' : f.image ? '<span class="badge warn">ממתין לאישור</span>' : ''}</div>
+      ${isSong() ? `<div class="row" style="justify-content:space-between">
+          <span class="badge">⏱ <bdi dir="ltr">${fmtT(f.start)}–${fmtT(f.start + f.duration)}</bdi></span>
+          <label><input type="checkbox" data-k="lipsync" ${f.lipsync ? 'checked' : ''}> 🎤 שר (תיאום שפתיים)</label>
+          <label><input type="checkbox" data-k="has_character" ${f.has_character !== false ? 'checked' : ''} ${locked ? 'disabled' : ''}> 🧑‍🎤 הדמות בפריים</label>
+        </div>
+        ${f.lyrics ? `<div style="font-size:13px;background:var(--panel2);padding:6px 8px;border-radius:6px">🎵 ${esc(f.lyrics)}</div>` : ''}` : ''}
       <div class="field"><label>תיאור</label><textarea data-k="description" rows="2" ${locked ? 'readonly' : ''}>${esc(f.description)}</textarea></div>
       <div class="field"><label>פרומפט תמונה</label><textarea class="ltr" data-k="image_prompt" rows="4" ${locked ? 'readonly' : ''}>${esc(f.image_prompt)}</textarea></div>
       <div class="field"><label>🎞 הנפשה (תנועה בפריים)</label><textarea class="ltr" data-k="motion_prompt" rows="3">${esc(f.motion_prompt)}</textarea></div>
@@ -238,36 +400,58 @@ function frameCard(f) {
 }
 
 // ---------- stage 3: render ----------
+const engineSet = (f) => Object.fromEntries(Object.entries((f.lipsync ? config.engines.lipsync : config.engines.video) || {}).filter(([k]) => !k.startsWith('_')));
+const allEngines = () => ({ ...config.engines.video, ...Object.fromEntries(Object.entries(config.engines.lipsync || {}).filter(([k]) => !k.startsWith('_'))) });
+// clip length for a frame: lip-sync = exactly the frame; regular = the engine's shortest option that covers the frame (trimmed when joining)
+function durationsFor(f, eng) {
+  if (f.lipsync) return [f.duration];
+  if (!isSong()) return eng.durations;
+  const cover = eng.durations.filter((d) => d >= f.duration);
+  return cover.length ? cover : [Math.max(...eng.durations)];
+}
+
 function renderRender(el) {
   const p = project;
-  const ve = config.engines.video;
+  const song = isSong();
   const frames = p.frames.filter((f) => f.imageApproved);
-  const firstEngine = Object.keys(ve)[0];
+  const ve = config.engines.video, le = engineSet({ lipsync: true });
+  const allRes = [...new Set(Object.values(allEngines()).flatMap((e) => e.resolutions))];
   el.innerHTML = `
     <div class="panel">
       <div class="toolbar">
-        <strong>החל על כל הנבחרים:</strong>
-        <select id="all_engine">${Object.entries(ve).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select>
-        <select id="all_res"></select>
-        <select id="all_dur"></select>
+        <button class="small" id="selAll">בחר הכל</button>
+        <strong>החל על הנבחרים:</strong>
+        <label>וידאו</label><select id="all_engine">${Object.entries(ve).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select>
+        ${song ? `<label>🎤 שירה</label><select id="all_lip">${Object.entries(le).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select>` : ''}
+        <select id="all_res">${allRes.map((r) => `<option ${r === '720p' ? 'selected' : ''}>${r}</option>`).join('')}</select>
         <button id="applyAll">החל</button>
         <span style="flex:1"></span>
         <button id="refresh">↻ רענן סטטוס</button>
         <button id="sendRender" class="danger">🚀 שלח לרינדור (${selected.size})</button>
       </div>
+      ${song ? `<small style="color:var(--muted)">🎤 בפריימים עם שירה, האפליקציה חותכת בדיוק את קטע השיר של הפריים ושולחת אותו עם התמונה למנוע תיאום השפתיים. שוטים רגילים נחתכים לאורך הפריים בחיבור הסופי.
+        ${p.autoAssemble !== false ? 'כשכל הקליפים יהיו מוכנים — הסרטון הסופי יתחבר לשיר אוטומטית.' : ''}</small>` : ''}
     </div>
-    <div class="frames">${frames.map((f) => renderCard(f, ve, firstEngine)).join('') || '<div class="empty">אין פריימים מאושרים.</div>'}</div>`;
+    <div class="frames">${frames.map(renderCard).join('') || '<div class="empty">אין פריימים מאושרים.</div>'}</div>`;
 
-  const fillOpts = (eng, resSel, durSel, cur = {}) => {
-    resSel.innerHTML = ve[eng].resolutions.map((r) => `<option ${r === cur.resolution ? 'selected' : ''}>${r}</option>`).join('');
-    durSel.innerHTML = ve[eng].durations.map((d) => `<option ${d == cur.duration ? 'selected' : ''}>${d}</option>`).join('');
+  const fillOpts = (f, engKey, resSel, durSel, cur = {}) => {
+    const eng = engineSet(f)[engKey];
+    resSel.innerHTML = eng.resolutions.map((r) => `<option ${r === cur.resolution ? 'selected' : ''}>${r}</option>`).join('');
+    durSel.innerHTML = durationsFor(f, eng).map((d) => `<option ${d == cur.duration ? 'selected' : ''}>${d}</option>`).join('');
+    durSel.disabled = !!f.lipsync;
   };
-  fillOpts($('#all_engine').value, $('#all_res'), $('#all_dur'));
-  $('#all_engine').onchange = (e) => fillOpts(e.target.value, $('#all_res'), $('#all_dur'));
+  $('#selAll').onclick = () => { frames.forEach((f) => selected.add(f.id)); render(); };
   $('#applyAll').onclick = () => busy($('#applyAll'), async () => {
     if (!selected.size) return toast('סמן פריימים קודם', true);
-    const r = { engine: $('#all_engine').value, resolution: $('#all_res').value, duration: Number($('#all_dur').value) };
-    await save({ frames: [...selected].map((id) => ({ id, render: r })) }); render();
+    const res = $('#all_res').value;
+    await save({ frames: [...selected].map((id) => {
+      const f = p.frames.find((x) => x.id === id);
+      const engine = f.lipsync ? $('#all_lip')?.value : $('#all_engine').value;
+      const eng = engineSet(f)[engine];
+      if (!eng) return { id };
+      return { id, render: { engine, resolution: eng.resolutions.includes(res) ? res : eng.resolutions[0], duration: durationsFor(f, eng)[0] } };
+    }) });
+    render();
   });
   $('#refresh').onclick = () => busy($('#refresh'), refreshJobs);
   $('#sendRender').onclick = () => openConfirm();
@@ -276,11 +460,13 @@ function renderRender(el) {
     const fid = card.dataset.id;
     const f = project.frames.find((x) => x.id === fid);
     const [eSel, rSel, dSel] = ['engine', 'res', 'dur'].map((k) => card.querySelector(`[data-r="${k}"]`));
-    fillOpts(eSel.value, rSel, dSel, f.render || {});
+    if (!eSel.value) return;
+    const valid = f.render && engineSet(f)[f.render.engine];
+    fillOpts(f, eSel.value, rSel, dSel, valid ? f.render : {});
     const persist = () => save({ frames: [{ id: fid, render: { engine: eSel.value, resolution: rSel.value, duration: Number(dSel.value) } }] });
-    eSel.onchange = () => { fillOpts(eSel.value, rSel, dSel); persist(); };
+    eSel.onchange = () => { fillOpts(f, eSel.value, rSel, dSel); persist(); };
     rSel.onchange = dSel.onchange = persist;
-    if (!f.render) persist();
+    if (!valid || (f.lipsync && f.render.duration !== f.duration)) persist();
     card.querySelector('.sel').onchange = (e) => { e.target.checked ? selected.add(fid) : selected.delete(fid); $('#sendRender').textContent = `🚀 שלח לרינדור (${selected.size})`; };
   });
 
@@ -289,28 +475,36 @@ function renderRender(el) {
 }
 
 async function refreshJobs() {
+  const before = project.final?.status;
   project = await api('POST', `/api/projects/${project.id}/render/refresh`);
+  if (project.final?.status === 'processing' && before !== 'processing') toast('כל הקליפים מוכנים — מחבר לסרטון אחד עם השיר 🎬');
   if (view === 'render') render();
 }
 
 const STATUS = { queued: ['בתור', 'warn'], in_progress: ['ברינדור...', 'warn'], completed: ['הושלם', 'ok'], failed: ['נכשל', 'bad'] };
 
-function renderCard(f, ve, firstEngine) {
+function renderCard(f) {
   const last = [...f.jobs].reverse().find((j) => j.url);
-  const r = f.render || {};
+  const set = engineSet(f), all = allEngines();
+  const r = f.render && set[f.render.engine] ? f.render : {};
+  const cur = set[r.engine || Object.keys(set)[0]];
+  const outOfRange = f.lipsync && cur && (f.duration < cur.min || f.duration > cur.max);
   return `<div class="frame" data-id="${f.id}">
     <div class="img">${last ? `<video src="${esc(last.url)}" controls loop></video>` : `<img src="${esc(imgSrc(f))}" alt="">`}</div>
     <div class="body">
-      <div class="head"><label><input type="checkbox" class="sel" ${selected.has(f.id) ? 'checked' : ''}> <strong>פריים ${f.index + 1}</strong></label><span>${esc(f.camera || '')}</span></div>
+      <div class="head"><label><input type="checkbox" class="sel" ${selected.has(f.id) ? 'checked' : ''}> <strong>פריים ${f.index + 1}</strong></label>
+        <span>${f.lipsync ? '<span class="badge ok">🎤 תיאום שפתיים</span>' : esc(f.camera || '')}${isSong() ? ` <span class="badge"><bdi dir="ltr">${fmtT(f.start)}–${fmtT(f.start + f.duration)}</bdi></span>` : ''}</span></div>
+      ${f.lyrics && f.lipsync ? `<div style="font-size:13px">🎵 ${esc(f.lyrics)}</div>` : ''}
       <div class="ltr" style="font-size:13px;color:var(--muted)">${esc(f.motion_prompt)}</div>
-      <div class="row">
-        <div class="field"><label>מנוע רינדור</label><select data-r="engine">${Object.entries(ve).map(([k, v]) => `<option value="${k}" ${k === (r.engine || firstEngine) ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
+      ${Object.keys(set).length ? `<div class="row">
+        <div class="field"><label>${f.lipsync ? 'מנוע שירה' : 'מנוע רינדור'}</label><select data-r="engine">${Object.entries(set).map(([k, v]) => `<option value="${k}" ${k === (r.engine || Object.keys(set)[0]) ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
         <div class="field"><label>רזולוציה</label><select data-r="res"></select></div>
         <div class="field"><label>שניות</label><select data-r="dur"></select></div>
-      </div>
+      </div>` : '<div class="badge bad">אין מנועים מוגדרים ב-engines.json</div>'}
+      ${outOfRange ? `<div class="badge bad">${esc(cur.label)} תומך ב-${cur.min}–${cur.max} שנ׳ — שנה את אורך הפריים בסטוריבורד</div>` : ''}
       <div class="jobs">${f.jobs.map((j) => {
         const [t, c] = STATUS[j.status] || [j.status, ''];
-        return `<div>• ${esc(ve[j.engine]?.label || j.engine)} ${esc(j.resolution || '')} — <span class="badge ${c}">${t}</span>
+        return `<div>• ${j.lipsync ? '🎤 ' : ''}${esc(all[j.engine]?.label || j.engine)} ${esc(j.resolution || '')} — <span class="badge ${c}">${t}</span>
           ${j.url ? `<a href="${esc(j.url)}" target="_blank" download>הורד</a>` : ''}${j.error ? ` <small>${esc(j.error)}</small>` : ''}</div>`;
       }).join('')}</div>
     </div>
@@ -319,11 +513,12 @@ function renderCard(f, ve, firstEngine) {
 
 function openConfirm() {
   if (!selected.size) return toast('סמן את הפריימים שברצונך לרנדר', true);
-  const ve = config.engines.video;
+  const all = allEngines();
   const frames = project.frames.filter((f) => selected.has(f.id));
-  $('#confirmTable').innerHTML = `<tr><th>פריים</th><th>מנוע</th><th>רזולוציה</th><th>שניות</th></tr>` +
-    frames.map((f) => `<tr><td>${f.index + 1}</td><td>${esc(ve[f.render?.engine]?.label || '—')}</td><td>${esc(f.render?.resolution || '—')}</td><td>${esc(f.render?.duration || '—')}</td></tr>`).join('') +
-    `<tr><td colspan="3"><strong>סה"כ שניות</strong></td><td><strong>${frames.reduce((s, f) => s + (Number(f.render?.duration) || 0), 0)}</strong></td></tr>`;
+  const secs = (f) => (f.lipsync ? f.duration : Number(f.render?.duration) || 0);
+  $('#confirmTable').innerHTML = `<tr><th>פריים</th><th>סוג</th><th>מנוע</th><th>רזולוציה</th><th>שניות</th></tr>` +
+    frames.map((f) => `<tr><td>${f.index + 1}</td><td>${f.lipsync ? '🎤 שירה' : 'וידאו'}</td><td>${esc(all[f.render?.engine]?.label || '—')}</td><td>${esc(f.render?.resolution || '—')}</td><td>${secs(f)}</td></tr>`).join('') +
+    `<tr><td colspan="4"><strong>סה"כ שניות</strong></td><td><strong>${frames.reduce((s, f) => s + secs(f), 0)}</strong></td></tr>`;
   const dlg = $('#confirmDialog'), chk = $('#confirmCheck'), go = $('#confirmGo');
   chk.checked = false; go.disabled = true;
   chk.onchange = () => (go.disabled = !chk.checked);
@@ -365,7 +560,83 @@ function initFinal(p) {
   };
 }
 
+function finalStatusHtml(p) {
+  const busyNow = p.final?.status === 'processing';
+  return `
+    ${p.final?.status ? `<div class="panel">
+      ${busyNow ? '<span class="spin">⏳</span> מחבר את הקליפים... זה יכול לקחת דקה-שתיים.' : ''}
+      ${p.final.status === 'failed' ? `<span class="badge bad">החיבור נכשל</span> <small>${esc(p.final.error)}</small>` : ''}
+      ${p.final.status === 'done' ? `<div class="row" style="justify-content:space-between"><h3 style="margin:0">✅ הסרטון הסופי</h3>
+          <span><bdi dir="ltr">${esc(p.final.width)}×${esc(p.final.height)}</bdi> · ${esc(p.final.duration)} שנ׳ · <a href="${esc(p.final.url)}" download="${esc(p.title)}.mp4" style="color:var(--accent)">⬇ הורד</a></span></div>
+        <video src="${esc(p.final.url)}" controls style="width:100%;max-height:70vh;margin-top:10px;background:#000;border-radius:8px"></video>` : ''}
+      ${(p.final.history || []).length > 1 ? `<details style="margin-top:10px"><summary>גרסאות קודמות</summary>${p.final.history.slice(1).map((h) => `<div>• <a href="${esc(h.url)}" target="_blank" style="color:var(--accent)">${new Date(h.createdAt).toLocaleString('he-IL')}</a> · ${esc(h.duration)} שנ׳ · ${esc(h.settings.resolution)} ${esc(h.settings.transition)}</div>`).join('')}</details>` : ''}
+    </div>` : ''}`;
+}
+
+function pollFinal(p) {
+  if (p.final?.status === 'processing') pollTimer = setInterval(async () => {
+    project = await api('GET', `/api/projects/${p.id}`);
+    if (project.final?.status !== 'processing') { render(); toast(project.final.status === 'done' ? 'הסרטון מוכן 🎬' : 'החיבור נכשל', project.final.status !== 'done'); }
+  }, 2000);
+}
+
+// Music video: frames stay in song order; each frame uses a chosen take, or its still image if no clip is ready yet
+let finS = null;
+function renderFinalSong(el) {
+  const p = project;
+  const all = allEngines();
+  if (finS?.projectId !== p.id) finS = { projectId: p.id, take: {}, aspect: p.final?.settings?.aspect || p.frames[0]?.image?.aspect || '9:16', resolution: p.final?.settings?.resolution || '1080p' };
+  for (const f of p.frames) {
+    const t = doneTakes(f);
+    if (!(f.id in finS.take) || (finS.take[f.id] !== null && !t.some((x) => x.i === finS.take[f.id]))) finS.take[f.id] = t.length ? t[t.length - 1].i : null;
+  }
+  const busyNow = p.final?.status === 'processing';
+  const missing = p.frames.filter((f) => finS.take[f.id] === null).length;
+  const opt = (vals, cur) => vals.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v}</option>`).join('');
+  el.innerHTML = `
+    ${config.keys.ffmpeg ? '' : `<div class="panel" style="border-color:var(--bad)">⚠️ ffmpeg לא מותקן במחשב. התקן אותו (Mac: <code>brew install ffmpeg</code> · Windows: <code>winget install ffmpeg</code>) והפעל מחדש את האפליקציה.</div>`}
+    <div class="panel">
+      <div class="toolbar">
+        <label>יחס</label><select id="s_aspect">${opt(['9:16', '16:9', '1:1'], finS.aspect)}</select>
+        <label>רזולוציה</label><select id="s_res">${opt(['720p', '1080p'], finS.resolution)}</select>
+        <label><input type="checkbox" id="autoAsm" ${p.autoAssemble !== false ? 'checked' : ''}> חבר אוטומטית כשכל הקליפים מוכנים</label>
+        <span style="flex:1"></span>
+        <span class="badge">🎵 ${fmtT(p.song?.segmentDuration)} · ${p.frames.length} פריימים${missing ? ` · ${missing} עדיין כתמונה` : ''}</span>
+        <button id="assembleSong" class="primary" ${!config.keys.ffmpeg || !p.frames.length || busyNow ? 'disabled' : ''}>🎬 חבר לסרטון עם השיר</button>
+      </div>
+      <small style="color:var(--muted)">פס הקול הוא השיר המקורי שלך — כל קליפ נחתך בדיוק לזמן שלו, כך שתיאום השפתיים נשאר מסונכרן. פריים שאין לו עדיין קליפ מוצג כתמונה (טוב לתצוגה מקדימה).</small>
+    </div>
+    ${finalStatusHtml(p)}
+    <div class="panel">
+      <h3>ציר הזמן</h3>
+      <table>${p.frames.map((f) => {
+        const t = doneTakes(f); const cur = f.jobs[finS.take[f.id]];
+        return `<tr data-id="${f.id}">
+          <td style="white-space:nowrap"><bdi dir="ltr">${fmtT(f.start)}–${fmtT(f.start + f.duration)}</bdi></td>
+          <td>${f.lipsync ? '🎤' : '🎞'} פריים ${f.index + 1}<br><small style="color:var(--muted)">${esc(f.lyrics || '')}</small></td>
+          <td>${cur ? `<video src="${esc(cur.url)}" muted loop onmouseenter="this.play()" onmouseleave="this.pause()" style="height:70px;border-radius:6px;background:#000"></video>`
+            : f.image ? `<img src="${esc(imgSrc(f))}" style="height:70px;border-radius:6px">` : ''}</td>
+          <td><select class="take"><option value="">🖼 תמונה (סטילס)</option>${t.map((x) => `<option value="${x.i}" ${x.i === finS.take[f.id] ? 'selected' : ''}>${x.lipsync ? '🎤 ' : ''}${esc(all[x.engine]?.label || x.engine)} ${esc(x.resolution)} · ${new Date(x.createdAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}</option>`).join('')}</select></td>
+        </tr>`;
+      }).join('')}</table>
+    </div>`;
+  $('#s_aspect').onchange = (e) => { finS.aspect = e.target.value; };
+  $('#s_res').onchange = (e) => { finS.resolution = e.target.value; };
+  $('#autoAsm').onchange = (e) => save({ autoAssemble: e.target.checked });
+  el.querySelectorAll('tr[data-id] .take').forEach((sel) => (sel.onchange = () => {
+    finS.take[sel.closest('tr').dataset.id] = sel.value === '' ? null : Number(sel.value); render();
+  }));
+  $('#assembleSong').onclick = () => busy($('#assembleSong'), async () => {
+    project = await api('POST', `/api/projects/${p.id}/assemble`, {
+      items: p.frames.map((f) => ({ frameId: f.id, jobIndex: finS.take[f.id] })), aspect: finS.aspect, resolution: finS.resolution,
+    });
+    render();
+  });
+  pollFinal(p);
+}
+
 function renderFinal(el) {
+  if (isSong()) return renderFinalSong(el);
   const p = project;
   initFinal(p);
   const ve = config.engines.video;
@@ -391,14 +662,7 @@ function renderFinal(el) {
       <small style="color:var(--muted)">החיבור נעשה אצלך במחשב (ffmpeg) ולא עולה קרדיטים. קליפים בלי סאונד מקבלים שקט, כך שהסרטון תמיד מסונכרן.</small>
     </div>
 
-    ${p.final?.status ? `<div class="panel">
-      ${busyNow ? '<span class="spin">⏳</span> מחבר את הקליפים... זה יכול לקחת דקה-שתיים.' : ''}
-      ${p.final.status === 'failed' ? `<span class="badge bad">החיבור נכשל</span> <small>${esc(p.final.error)}</small>` : ''}
-      ${p.final.status === 'done' ? `<div class="row" style="justify-content:space-between"><h3 style="margin:0">✅ הסרטון הסופי</h3>
-          <span><bdi dir="ltr">${esc(p.final.width)}×${esc(p.final.height)}</bdi> · ${esc(p.final.duration)} שנ׳ · <a href="${esc(p.final.url)}" download="${esc(p.title)}.mp4" style="color:var(--accent)">⬇ הורד</a></span></div>
-        <video src="${esc(p.final.url)}" controls style="width:100%;max-height:70vh;margin-top:10px;background:#000;border-radius:8px"></video>` : ''}
-      ${(p.final.history || []).length > 1 ? `<details style="margin-top:10px"><summary>גרסאות קודמות</summary>${p.final.history.slice(1).map((h) => `<div>• <a href="${esc(h.url)}" target="_blank" style="color:var(--accent)">${new Date(h.createdAt).toLocaleString('he-IL')}</a> · ${esc(h.duration)} שנ׳ · ${esc(h.settings.resolution)} ${esc(h.settings.transition)}</div>`).join('')}</details>` : ''}
-    </div>` : ''}
+    ${finalStatusHtml(p)}
 
     <div class="panel">
       <h3>סדר הקליפים</h3>
@@ -436,10 +700,7 @@ function renderFinal(el) {
     render();
   });
 
-  if (busyNow) pollTimer = setInterval(async () => {
-    project = await api('GET', `/api/projects/${p.id}`);
-    if (project.final?.status !== 'processing') { render(); toast(project.final.status === 'done' ? 'הסרטון מוכן 🎬' : 'החיבור נכשל', project.final.status !== 'done'); }
-  }, 2000);
+  pollFinal(p);
 }
 
 init().catch((e) => toast(e.message, true));
