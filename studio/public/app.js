@@ -28,13 +28,150 @@ async function busy(btn, fn) {
   try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn) { btn.disabled = false; btn.innerHTML = old; } }
 }
 
+// ---------- connections ----------
+async function loadConfig() {
+  config = await api('GET', '/api/config');
+  const k = config.keys, t = k.tests || {};
+  const chip = (name, set, test) => {
+    const state = !set ? 'off' : test?.ok === false ? 'off' : 'on';
+    const title = !set ? 'לא מחובר' : test?.ok === false ? 'החיבור נכשל' : test?.ok ? 'מחובר ונבדק' : 'מפתח הוזן (לא נבדק)';
+    return `<span dir="ltr" class="${state}" title="${title}">${name} ${set ? (test?.ok ? '●' : test?.ok === false ? '✕' : '◐') : '○'}</span>`;
+  };
+  $('#keys').innerHTML = chip('GPT', k.openai, t.openai) + chip('Higgsfield', k.higgsfield, t.higgsfield)
+    + `<span dir="ltr" class="${k.ffmpeg ? 'on' : 'off'}" title="${k.ffmpeg ? 'מותקן' : 'לא מותקן'}">ffmpeg ${k.ffmpeg ? '●' : '○'}</span>`;
+  $('#keys').querySelectorAll('span').forEach((el) => (el.onclick = openSettings));
+}
+
+function renderWelcome() {
+  $('#main').innerHTML = `<div class="panel conn" style="margin:40px auto">
+    <h2 style="margin-top:0">👋 ברוך הבא לסטודיו</h2>
+    <p>לפני שמתחילים צריך לחבר את החשבונות שלך — פעם אחת בלבד, בערך 3 דקות:</p>
+    <p>${config.keys.openai ? '✅' : '⬜'} <strong>GPT</strong> — תסריטים, סטוריבורד, תמונות ותמלול שירים<br>
+       ${config.keys.higgsfield ? '✅' : '⬜'} <strong>Higgsfield</strong> — רינדור הווידאו ותיאום השפתיים</p>
+    <button class="primary" id="goConn">⚙️ לחיבור החשבונות</button></div>`;
+  $('#goConn').onclick = openSettings;
+}
+
+async function openSettings() {
+  clearInterval(pollTimer);
+  view = 'settings';
+  document.querySelectorAll('#projects li').forEach((li) => li.classList.remove('active'));
+  await renderSettings();
+}
+
+async function renderSettings() {
+  const st = await api('GET', '/api/settings');
+  const main = $('#main');
+  const status = (svc, ...keys) => {
+    const t = st.tests[svc];
+    if (!keys.every((k) => st[k].set)) return '<span class="badge bad">לא מחובר</span>';
+    if (!t) return '<span class="badge warn">מפתח הוזן — לא נבדק</span>';
+    return t.ok ? `<span class="badge ok">✓ מחובר</span>` : '<span class="badge bad">✕ החיבור נכשל</span>';
+  };
+  const result = (svc) => {
+    const t = st.tests[svc]; if (!t) return '';
+    const when = new Date(t.at).toLocaleString('he-IL');
+    if (!t.ok) {
+      const hint = /401|403|incorrect|invalid|unauthor/i.test(t.error) ? 'המפתח שגוי או בוטל — צור מפתח חדש והדבק שוב. '
+        : /quota|billing|insufficient/i.test(t.error) ? 'אין יתרה בחשבון — הוסף קרדיט בדף החיוב. '
+        : /fetch failed|ENOTFOUND|network/i.test(t.error) ? 'אין חיבור לאינטרנט או שהשירות לא זמין. ' : '';
+      return `<div class="result bad">✕ ${hint}<small class="ltr" style="display:block">${esc(t.error)} (${when})</small></div>`;
+    }
+    return `<div class="result ${t.warning ? 'warn' : 'ok'}">✓ החיבור עובד${t.warning ? ` — ⚠️ ${esc(t.warning)}` : ''} <small>(${when})</small></div>`;
+  };
+  const src = (k) => (st[k].source === 'env' ? ' <small style="color:var(--muted)">(מקובץ .env)</small>' : '');
+  const keyRow = (id, label, k, ph) => `<div class="keyrow"><label>${label}</label>
+    <input type="password" id="${id}" autocomplete="off" spellcheck="false" placeholder="${st[k].set ? `מחובר: ${esc(st[k].masked)} — הדבק כדי להחליף` : ph}">
+    <button class="small eye" data-for="${id}" title="הצג/הסתר">👁</button></div>`;
+
+  main.innerHTML = `<div class="conn">
+    <h2>⚙️ חיבורים</h2>
+    <p style="color:var(--muted)">המפתחות נשמרים רק אצלך במחשב (בתיקייה <code>data</code> של האפליקציה) ולא נשלחים לשום מקום חוץ מ-OpenAI ו-Higgsfield עצמם.
+      הכניסה לשני האתרים היא עם חשבון הגוגל שלך, ושם יוצרים מפתח שמחבר את האפליקציה לחשבון.</p>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">🤖 GPT (OpenAI)</h3>${status('openai', 'openaiKey')}</div>
+      <ol>
+        <li><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">פתח את דף המפתחות של OpenAI ↗</a> והתחבר עם <strong>Continue with Google</strong> — אותו חשבון גוגל של ChatGPT.</li>
+        <li>לחץ <strong>Create new secret key</strong>, תן שם (למשל "הסטודיו שלי"), ולחץ Create.</li>
+        <li>העתק את המפתח (מתחיל ב-<code>sk-</code>) והדבק כאן. הוא מוצג רק פעם אחת באתר שלהם.</li>
+        <li>ודא שיש יתרה ב-<a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noopener">דף החיוב ↗</a> — ה-API הוא חשבון תשלום נפרד מהמנוי ל-ChatGPT (משלמים לפי שימוש).</li>
+      </ol>
+      ${keyRow('openaiKey', 'מפתח API', 'openaiKey', 'sk-...')}
+      <div class="keyrow"><label>מודל לתסריטים</label><input id="openaiModel" value="${esc(st.openaiModel)}" list="models"><datalist id="models"><option>gpt-4o</option><option>gpt-4.1</option><option>gpt-4o-mini</option></datalist></div>
+      <div class="row"><button class="primary" id="saveOpenai">שמור ובדוק</button>
+        ${st.openaiKey.set ? '<button id="testOpenai">בדוק שוב</button>' : ''}
+        ${st.openaiKey.source === 'app' ? '<button class="small" id="rmOpenai">נתק</button>' : ''}${src('openaiKey')}</div>
+      ${result('openai')}
+    </div>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">🎬 Higgsfield</h3>${status('higgsfield', 'higgsfieldKey', 'higgsfieldSecret')}</div>
+      <ol>
+        <li><a href="https://cloud.higgsfield.ai/" target="_blank" rel="noopener">פתח את Higgsfield Cloud ↗</a> והתחבר עם חשבון הגוגל שלך (אותו חשבון של Higgsfield).</li>
+        <li>היכנס ל-<strong>API Keys</strong> ולחץ על יצירת מפתח חדש.</li>
+        <li>העתק את ה-<strong>API Key</strong> ואת ה-<strong>Secret</strong> — ה-Secret מוצג רק פעם אחת, אז העתק אותו מיד.</li>
+        <li>הרינדורים יורדים מהקרדיטים בחשבון שלך — ותמיד רק אחרי האישור שלך באפליקציה.</li>
+      </ol>
+      ${keyRow('higgsfieldKey', 'API Key', 'higgsfieldKey', 'API key')}
+      ${keyRow('higgsfieldSecret', 'Secret', 'higgsfieldSecret', 'API secret')}
+      <div class="row"><button class="primary" id="saveHf">שמור ובדוק</button>
+        ${st.higgsfieldKey.set && st.higgsfieldSecret.set ? '<button id="testHf">בדוק שוב</button>' : ''}
+        ${st.higgsfieldKey.source === 'app' || st.higgsfieldSecret.source === 'app' ? '<button class="small" id="rmHf">נתק</button>' : ''}${src('higgsfieldKey')}</div>
+      ${result('higgsfield')}
+    </div>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">🎞 ffmpeg (חיבור קליפים ושירים)</h3>
+        ${config.keys.ffmpeg ? '<span class="badge ok">✓ מותקן</span>' : '<span class="badge bad">לא מותקן</span>'}</div>
+      ${config.keys.ffmpeg ? '<p style="color:var(--muted)">הכל מוכן.</p>' : `<p>התקן פעם אחת ואז הפעל מחדש את האפליקציה:</p>
+        <p class="ltr"><code>Mac: brew install ffmpeg</code><br><code>Windows: winget install ffmpeg</code></p>`}
+    </div>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">🔒 סיסמה לאפליקציה</h3>
+        ${st.appPassword.set ? '<span class="badge ok">מוגדרת</span>' : '<span class="badge warn">ללא סיסמה</span>'}</div>
+      <p style="color:var(--muted)">לא חובה כשהאפליקציה רצה רק על המחשב שלך. אם תגדיר — הדפדפן יבקש אותה (שם משתמש: כל דבר).</p>
+      <div class="keyrow"><label>סיסמה חדשה</label><input type="password" id="appPassword" autocomplete="new-password" placeholder="${st.appPassword.set ? 'הדבק כדי להחליף' : 'בחר סיסמה'}"><button class="small eye" data-for="appPassword">👁</button></div>
+      <div class="row"><button id="savePass">שמור סיסמה</button>${st.appPassword.source === 'app' ? '<button class="small" id="rmPass">הסר סיסמה</button>' : ''}${src('appPassword')}</div>
+    </div>
+  </div>`;
+
+  main.querySelectorAll('.eye').forEach((b) => (b.onclick = () => { const i = $('#' + b.dataset.for); i.type = i.type === 'password' ? 'text' : 'password'; }));
+  const val = (id) => $('#' + id).value.trim();
+  const saveAndTest = (btn, service, fields) => busy(btn, async () => {
+    const body = {};
+    for (const f of fields) if (val(f)) body[f] = val(f);
+    if (service === 'openai' && val('openaiModel') !== st.openaiModel) body.openaiModel = val('openaiModel');
+    if (Object.keys(body).length) await api('PUT', '/api/settings', body);
+    const r = await api('POST', '/api/settings/test', { service });
+    await loadConfig(); await renderSettings();
+    toast(r.ok ? (r.warning ? '⚠️ ' + r.warning : '✓ מחובר!') : 'החיבור נכשל — ראה פירוט', !r.ok);
+  });
+  const remove = (btn, fields, msg) => busy(btn, async () => {
+    if (!confirm(msg)) return;
+    await api('PUT', '/api/settings', Object.fromEntries(fields.map((f) => [f, ''])));
+    await loadConfig(); await renderSettings();
+  });
+  $('#saveOpenai').onclick = () => saveAndTest($('#saveOpenai'), 'openai', ['openaiKey']);
+  $('#testOpenai') && ($('#testOpenai').onclick = () => saveAndTest($('#testOpenai'), 'openai', []));
+  $('#rmOpenai') && ($('#rmOpenai').onclick = () => remove($('#rmOpenai'), ['openaiKey'], 'לנתק את OpenAI מהאפליקציה?'));
+  $('#saveHf').onclick = () => saveAndTest($('#saveHf'), 'higgsfield', ['higgsfieldKey', 'higgsfieldSecret']);
+  $('#testHf') && ($('#testHf').onclick = () => saveAndTest($('#testHf'), 'higgsfield', []));
+  $('#rmHf') && ($('#rmHf').onclick = () => remove($('#rmHf'), ['higgsfieldKey', 'higgsfieldSecret'], 'לנתק את Higgsfield מהאפליקציה?'));
+  $('#savePass').onclick = () => busy($('#savePass'), async () => {
+    if (!val('appPassword')) return toast('הקלד סיסמה', true);
+    await api('PUT', '/api/settings', { appPassword: val('appPassword') });
+    alert('הסיסמה נשמרה. הדפדפן יבקש אותה עכשיו (שם משתמש: כל דבר).'); location.reload();
+  });
+  $('#rmPass') && ($('#rmPass').onclick = () => remove($('#rmPass'), ['appPassword'], 'להסיר את הסיסמה?'));
+}
+
 // ---------- init ----------
 async function init() {
-  config = await api('GET', '/api/config');
-  const k = config.keys;
-  $('#keys').innerHTML = `<span class="${k.openai ? 'on' : 'off'}">GPT ${k.openai ? '●' : '○'}</span>
-    <span class="${k.higgsfield ? 'on' : 'off'}">Higgsfield ${k.higgsfield ? '●' : '○'}</span>
-    <span class="${k.ffmpeg ? 'on' : 'off'}">ffmpeg ${k.ffmpeg ? '●' : '○'}</span>`;
+  await loadConfig();
+  $('#openSettings').onclick = openSettings;
+  if (!config.keys.openai || !config.keys.higgsfield) renderWelcome();
   $('#newProject').onclick = async () => {
     const title = prompt('שם הפרויקט:', 'קליפ חדש');
     if (title === null) return;

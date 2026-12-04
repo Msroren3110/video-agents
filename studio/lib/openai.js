@@ -1,7 +1,7 @@
 const BASE = 'https://api.openai.com/v1';
 
 function key() {
-  if (!process.env.OPENAI_API_KEY) throw Object.assign(new Error('OPENAI_API_KEY is missing from .env'), { status: 400 });
+  if (!process.env.OPENAI_API_KEY) throw Object.assign(new Error('OpenAI is not connected - open ⚙️ Connections and add your API key'), { status: 400 });
   return process.env.OPENAI_API_KEY;
 }
 
@@ -65,4 +65,17 @@ export async function imageWithReference(prompt, refs, { size = '1024x1024', qua
   const item = data.data[0];
   if (item.b64_json) return { buffer: Buffer.from(item.b64_json, 'base64') };
   return { url: item.url };
+}
+
+/** Check the key (and that the chosen model is available). Listing models is free. */
+export async function testAuth(model = process.env.OPENAI_MODEL || 'gpt-4o') {
+  const h = { Authorization: `Bearer ${key()}` };
+  const res = await fetch(`${BASE}/models/${encodeURIComponent(model)}`, { headers: h });
+  if (res.ok) return { ok: true };
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 404) {
+    const any = await fetch(`${BASE}/models`, { headers: h });
+    if (any.ok) return { ok: true, warning: `The key works, but the model "${model}" is not available in your account` };
+  }
+  throw Object.assign(new Error(data?.error?.message || `OpenAI ${res.status}`), { status: 400 });
 }

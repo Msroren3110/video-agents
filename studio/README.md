@@ -37,14 +37,17 @@ Requires Node.js 20.12 or later and **ffmpeg** (for joining the clips). No other
 - If ffmpeg is not on your PATH, set `FFMPEG_PATH` and `FFPROBE_PATH` in `.env`.
 ```bash
 cd studio
-cp .env.example .env     # fill in your keys
 npm start                # http://localhost:3000
 ```
 
-## Keys
-- **OpenAI** – an API key from platform.openai.com (a ChatGPT Plus subscription does not include the API; you need a separate API account with credit).
-- **Higgsfield** – an API key and secret from your Higgsfield account (cloud.higgsfield.ai).
-- The frame images are uploaded to Higgsfield automatically when you send them to render (no ngrok or public address needed).
+## Connecting your accounts (once)
+Open **⚙️ Connections** at the top of the app (it also opens automatically on first launch). For each service there are step-by-step instructions
+and a button that opens the right page. You sign in there with your Google account, create a key and paste it into the app:
+- **OpenAI** – an API key from platform.openai.com (a separate pay-as-you-go account from the ChatGPT subscription, same Google login).
+- **Higgsfield** – an API key and secret from cloud.higgsfield.ai.
+- "Save and test" checks the connection right away (without spending credits) and explains what's wrong if it fails.
+- The keys are stored only on your computer (`data/settings.json`) and are never shown in full in the app.
+- You can also set a password for the app there. A `.env` file still works as an alternative.
 
 ## Engines and resolutions
 The image settings (GPT) and the video engines, resolutions and durations are defined in `engines.json`; add or change models as they appear in your Higgsfield account.

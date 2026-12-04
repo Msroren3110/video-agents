@@ -11,6 +11,20 @@ const openai = await import('./lib/openai.js');
 const hf = await import('./lib/higgsfield.js');
 const assembler = await import('./lib/assemble.js');
 const HAS_FFMPEG = assembler.ffmpegAvailable();
+// ---------- connections (keys saved from the app, in data/settings.json; .env still works as a fallback) ----------
+const SETTINGS_FILE = path.join(store.DATA_DIR, 'settings.json');
+const SETTING_ENV = { openaiKey: 'OPENAI_API_KEY', openaiModel: 'OPENAI_MODEL', higgsfieldKey: 'HIGGSFIELD_API_KEY', higgsfieldSecret: 'HIGGSFIELD_API_SECRET', appPassword: 'APP_PASSWORD' };
+const ENV_ORIGINAL = Object.fromEntries(Object.values(SETTING_ENV).map((v) => [v, process.env[v] || '']));
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return {}; } };
+function applySettings(st = readSettings()) {
+  for (const [k, v] of Object.entries(SETTING_ENV)) {
+    const val = st[k] || ENV_ORIGINAL[v];
+    if (val) process.env[v] = val; else delete process.env[v];
+  }
+}
+applySettings();
+const mask = (v) => (v ? (v.length > 10 ? `${v.slice(0, 3)}…${v.slice(-4)}` : '••••') : '');
+
 const ENGINES = JSON.parse(fs.readFileSync(path.join(ROOT, 'engines.json'), 'utf8'));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 
@@ -193,8 +207,48 @@ route('GET', '/api/config', () => ({
     openai: !!process.env.OPENAI_API_KEY,
     higgsfield: !!(process.env.HIGGSFIELD_API_KEY && process.env.HIGGSFIELD_API_SECRET),
     ffmpeg: HAS_FFMPEG,
+    tests: readSettings().tests || {},
   },
 }));
+
+route('GET', '/api/settings', () => {
+  const st = readSettings();
+  const info = (k) => ({ set: !!process.env[SETTING_ENV[k]], masked: mask(process.env[SETTING_ENV[k]]), source: st[k] ? 'app' : ENV_ORIGINAL[SETTING_ENV[k]] ? 'env' : null });
+  return {
+    openaiKey: info('openaiKey'), higgsfieldKey: info('higgsfieldKey'), higgsfieldSecret: info('higgsfieldSecret'),
+    appPassword: { set: !!process.env.APP_PASSWORD, source: st.appPassword ? 'app' : ENV_ORIGINAL.APP_PASSWORD ? 'env' : null },
+    openaiModel: process.env.OPENAI_MODEL || 'gpt-4o',
+    tests: st.tests || {},
+  };
+});
+
+// value undefined = keep, '' = remove (falls back to .env if it has one)
+route('PUT', '/api/settings', (_p, body) => {
+  const st = readSettings();
+  for (const k of Object.keys(SETTING_ENV)) {
+    if (body[k] === undefined) continue;
+    const v = String(body[k]).trim();
+    if (/\s/.test(v)) throw err(400, 'A key cannot contain spaces - check that you pasted only the key');
+    if (v) st[k] = v; else delete st[k];
+    if (k !== 'appPassword') delete st.tests?.[k.startsWith('openai') ? 'openai' : 'higgsfield'];
+  }
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(st, null, 2), { mode: 0o600 });
+  applySettings(st);
+  return { ok: true };
+});
+
+route('POST', '/api/settings/test', async (_p, { service }) => {
+  const st = readSettings();
+  let result;
+  try {
+    if (service === 'openai') result = await openai.testAuth();
+    else if (service === 'higgsfield') { await hf.testAuth(); result = { ok: true }; }
+    else throw err(400, 'Unknown service');
+  } catch (e) { result = { ok: false, error: e.message }; }
+  st.tests = { ...(st.tests || {}), [service]: { ...result, at: new Date().toISOString() } };
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(st, null, 2), { mode: 0o600 });
+  return result;
+});
 
 route('GET', '/api/projects', () => store.listProjects());
 route('POST', '/api/projects', async (_p, body) => store.createProject(body.title, body.mode));

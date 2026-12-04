@@ -9,7 +9,7 @@ const base = () => (process.env.HIGGSFIELD_BASE_URL || 'https://api.higgsfield.a
 
 function headers() {
   const { HIGGSFIELD_API_KEY: k, HIGGSFIELD_API_SECRET: s } = process.env;
-  if (!k || !s) throw Object.assign(new Error('HIGGSFIELD_API_KEY / HIGGSFIELD_API_SECRET are missing from .env'), { status: 400 });
+  if (!k || !s) throw Object.assign(new Error('Higgsfield is not connected - open ⚙️ Connections and add your API key and secret'), { status: 400 });
   return { Authorization: `Key ${k}:${s}`, 'Content-Type': 'application/json', Accept: 'application/json' };
 }
 
@@ -50,4 +50,10 @@ export async function upload(buffer, contentType = 'image/png') {
   const put = await fetch(slot.upload_url, { method: 'PUT', headers: slot.upload_headers || { 'Content-Type': contentType }, body: buffer });
   if (!put.ok) throw Object.assign(new Error(`Upload to Higgsfield failed (${put.status})`), { status: 502 });
   return slot.public_url;
+}
+
+/** Check the key and secret with a harmless authenticated call (asks for an upload slot; nothing is uploaded or charged). */
+export async function testAuth() {
+  await req('POST', `${base()}/files/generate-upload-url`, { content_type: 'image/png' });
+  return true;
 }
