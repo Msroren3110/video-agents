@@ -1,42 +1,59 @@
 {
-  "_note": "Higgsfield model paths and the options for each engine. You can edit them to match the models available in your account (see docs.higgsfield.ai).",
+  "_note": "Images are always generated through GPT (OpenAI). Higgsfield is used only for video rendering. The video model paths can be edited to match your account.",
   "image": {
-    "openai": {
-      "label": "GPT Image (OpenAI)",
-      "provider": "openai",
-      "model": "gpt-image-1",
-      "aspect_ratios": { "1:1": "1024x1024", "16:9": "1536x1024", "9:16": "1024x1536" },
-      "qualities": ["low", "medium", "high"]
+    "label": "GPT Image",
+    "model": "gpt-image-1",
+    "aspect_ratios": {
+      "9:16": "1024x1536",
+      "16:9": "1536x1024",
+      "1:1": "1024x1024"
     },
-    "soul": {
-      "label": "Higgsfield Soul",
-      "provider": "higgsfield",
-      "path": "higgsfield-ai/soul/standard",
-      "aspect_ratios": { "1:1": "1:1", "16:9": "16:9", "9:16": "9:16", "4:3": "4:3", "3:4": "3:4" },
-      "resolutions": ["720p", "1080p"]
-    }
+    "qualities": [
+      "low",
+      "medium",
+      "high"
+    ]
   },
   "video": {
     "dop": {
       "label": "Higgsfield DoP",
       "provider": "higgsfield",
       "path": "higgsfield-ai/dop/standard",
-      "resolutions": ["720p", "1080p"],
-      "durations": [3, 5]
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "durations": [
+        3,
+        5
+      ]
     },
     "kling": {
       "label": "Kling 2.1 Pro",
       "provider": "higgsfield",
       "path": "kling-video/v2.1/pro/image-to-video",
-      "resolutions": ["720p", "1080p"],
-      "durations": [5, 10]
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "durations": [
+        5,
+        10
+      ]
     },
     "seedance": {
       "label": "Seedance Pro",
       "provider": "higgsfield",
       "path": "bytedance/seedance/v1/pro/image-to-video",
-      "resolutions": ["480p", "720p", "1080p"],
-      "durations": [5, 10]
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "durations": [
+        5,
+        10
+      ]
     }
   }
 }

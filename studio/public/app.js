@@ -2,7 +2,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let config, project, view = 'script', pollTimer;
-const imgSettings = { engine: 'openai', aspect: '9:16', quality: 'medium', resolution: '720p' };
+const imgSettings = { aspect: '9:16', quality: 'medium' };
 const selected = new Set();
 
 async function api(method, url, body) {
@@ -142,19 +142,16 @@ const CAMERAS = ['static', 'push in', 'pull out', 'pan left', 'pan right', 'tilt
 
 function renderStoryboard(el) {
   const p = project;
-  const ie = config.engines.image;
-  const eng = ie[imgSettings.engine];
+  const eng = config.engines.image;
   el.innerHTML = `
     <div class="panel">
       <div class="toolbar">
         <button id="genSb" class="${p.frames.length ? '' : 'primary'}">${p.frames.length ? '↻ פרק מחדש לפריימים' : '✨ צור סטוריבורד מהתסריט'}</button>
         <span style="flex:1"></span>
-        <label>מנוע תמונה</label>
-        <select id="i_engine">${Object.entries(ie).map(([k, v]) => `<option value="${k}" ${k === imgSettings.engine ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select>
+        <span class="badge">🖼 תמונות דרך GPT</span>
         <label>יחס</label>
         <select id="i_aspect">${Object.keys(eng.aspect_ratios).map((a) => `<option ${a === imgSettings.aspect ? 'selected' : ''}>${a}</option>`).join('')}</select>
-        ${eng.qualities ? `<label>איכות</label><select id="i_quality">${eng.qualities.map((q) => `<option ${q === imgSettings.quality ? 'selected' : ''}>${q}</option>`).join('')}</select>` : ''}
-        ${eng.resolutions ? `<label>רזולוציה</label><select id="i_res">${eng.resolutions.map((r) => `<option ${r === imgSettings.resolution ? 'selected' : ''}>${r}</option>`).join('')}</select>` : ''}
+        <label>איכות</label><select id="i_quality">${eng.qualities.map((q) => `<option ${q === imgSettings.quality ? 'selected' : ''}>${q}</option>`).join('')}</select>
         <button id="genAll" ${p.frames.length ? '' : 'disabled'}>🖼 צור תמונות לכל הפריימים החסרים</button>
         <button id="approveAll" ${p.frames.some((f) => f.image && !f.imageApproved) ? '' : 'disabled'}>✓ אשר את כל התמונות</button>
       </div>
@@ -163,10 +160,8 @@ function renderStoryboard(el) {
     <div class="frames">${p.frames.map(frameCard).join('')}</div>
     ${p.frames.some((f) => f.imageApproved) ? '<div style="margin-top:16px"><button class="primary" id="toRender">המשך לרינדור ⬅</button></div>' : ''}`;
 
-  $('#i_engine').onchange = (e) => { imgSettings.engine = e.target.value; render(); };
   $('#i_aspect').onchange = (e) => (imgSettings.aspect = e.target.value);
-  $('#i_quality') && ($('#i_quality').onchange = (e) => (imgSettings.quality = e.target.value));
-  $('#i_res') && ($('#i_res').onchange = (e) => (imgSettings.resolution = e.target.value));
+  $('#i_quality').onchange = (e) => (imgSettings.quality = e.target.value);
   $('#toRender') && ($('#toRender').onclick = () => { view = 'render'; render(); });
 
   $('#genSb').onclick = () => busy($('#genSb'), async () => {

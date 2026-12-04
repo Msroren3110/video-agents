@@ -166,28 +166,14 @@ route('POST', '/api/projects/:id/storyboard', async ({ id }) => {
   return store.saveProject(p);
 });
 
-// Generate an image for one frame
-route('POST', '/api/projects/:id/frames/:fid/image', async ({ id, fid }, { engine = 'openai', aspect = '9:16', quality = 'medium', resolution = '720p' }) => {
+// Generate an image for one frame - always through GPT (OpenAI)
+route('POST', '/api/projects/:id/frames/:fid/image', async ({ id, fid }, { aspect = '9:16', quality = 'medium' }) => {
   const p = store.getProject(id);
   const f = findFrame(p, fid);
-  const eng = ENGINES.image[engine];
-  if (!eng) throw err(400, 'Unknown image engine');
-  let image;
-  if (eng.provider === 'openai') {
-    const r = await openai.image(f.image_prompt, { size: eng.aspect_ratios[aspect] || '1024x1024', quality, model: eng.model });
-    image = r.buffer ? { localPath: store.saveMedia(r.buffer, 'png') } : { remoteUrl: r.url };
-  } else {
-    const sub = await hf.submit(eng.path, { prompt: f.image_prompt, aspect_ratio: eng.aspect_ratios[aspect] || aspect, resolution });
-    let st;
-    for (let i = 0; i < 60; i++) { // up to ~3 minutes
-      await new Promise((r) => setTimeout(r, 3000));
-      st = await hf.status(sub.requestId, sub.statusUrl);
-      if (st.status === 'completed' || st.status === 'failed') break;
-    }
-    if (st?.status !== 'completed' || !st.url) throw err(502, `Image generation did not finish (${st?.rawStatus || 'timeout'})`);
-    image = { remoteUrl: st.url };
-  }
-  f.image = { ...image, engine, aspect, createdAt: new Date().toISOString() };
+  const eng = ENGINES.image;
+  const r = await openai.image(f.image_prompt, { size: eng.aspect_ratios[aspect] || '1024x1024', quality, model: eng.model });
+  const image = r.buffer ? { localPath: store.saveMedia(r.buffer, 'png') } : { remoteUrl: r.url };
+  f.image = { ...image, engine: 'gpt', aspect, createdAt: new Date().toISOString() };
   f.imageApproved = false;
   return store.saveProject(p);
 });
