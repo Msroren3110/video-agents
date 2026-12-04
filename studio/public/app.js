@@ -29,7 +29,8 @@ async function init() {
   config = await api('GET', '/api/config');
   const k = config.keys;
   $('#keys').innerHTML = `<span class="${k.openai ? 'on' : 'off'}">GPT ${k.openai ? '●' : '○'}</span>
-    <span class="${k.higgsfield ? 'on' : 'off'}">Higgsfield ${k.higgsfield ? '●' : '○'}</span>`;
+    <span class="${k.higgsfield ? 'on' : 'off'}">Higgsfield ${k.higgsfield ? '●' : '○'}</span>
+    <span class="${k.ffmpeg ? 'on' : 'off'}">ffmpeg ${k.ffmpeg ? '●' : '○'}</span>`;
   $('#newProject').onclick = async () => {
     const title = prompt('שם הפרויקט:', 'קליפ חדש');
     if (title === null) return;
@@ -59,17 +60,19 @@ function render() {
   const main = $('#main');
   const p = project;
   const anyImgApproved = p.frames.some((f) => f.imageApproved);
+  const anyClip = p.frames.some((f) => f.jobs?.some((j) => j.status === 'completed' && j.url));
   main.innerHTML = `
     <input class="title-input" id="title" value="${esc(p.title)}">
     <div class="steps">
       <button data-v="script" class="${view === 'script' ? 'cur' : ''} ${p.script.approved ? 'done' : ''}">1. תסריט</button>
       <button data-v="storyboard" class="${view === 'storyboard' ? 'cur' : ''} ${p.frames.length && p.frames.every((f) => f.imageApproved) ? 'done' : ''}" ${p.script.approved ? '' : 'disabled'}>2. סטוריבורד + הנפשה</button>
       <button data-v="render" class="${view === 'render' ? 'cur' : ''}" ${anyImgApproved ? '' : 'disabled'}>3. רינדור</button>
+      <button data-v="final" class="${view === 'final' ? 'cur' : ''} ${p.final?.status === 'done' ? 'done' : ''}" ${anyClip ? '' : 'disabled'}>4. סרטון סופי</button>
     </div>
     <div id="stage"></div>`;
   $('#title').onchange = async (e) => { await save({ title: e.target.value }); loadList(); };
   main.querySelectorAll('.steps button').forEach((b) => (b.onclick = () => { view = b.dataset.v; render(); }));
-  ({ script: renderScript, storyboard: renderStoryboard, render: renderRender })[view]($('#stage'));
+  ({ script: renderScript, storyboard: renderStoryboard, render: renderRender, final: renderFinal })[view]($('#stage'));
 }
 
 // ---------- stage 1: script ----------
@@ -333,6 +336,110 @@ function openConfirm() {
     render();
   });
   dlg.showModal();
+}
+
+// ---------- stage 4: join all clips into one video ----------
+let fin = null; // UI state for the final-video screen, per project
+
+const doneTakes = (f) => f.jobs.map((j, i) => ({ ...j, i })).filter((j) => j.status === 'completed' && j.url);
+
+function initFinal(p) {
+  if (fin?.projectId === p.id) {
+    // add frames that got clips since last time
+    for (const f of p.frames) if (doneTakes(f).length && !fin.order.includes(f.id)) { fin.order.push(f.id); fin.include[f.id] = true; }
+    fin.order = fin.order.filter((id) => p.frames.some((f) => f.id === id && doneTakes(f).length));
+    return;
+  }
+  const s = p.final?.settings;
+  const withClips = p.frames.filter((f) => doneTakes(f).length);
+  const guessAspect = withClips[0]?.image?.aspect || (/16:9/.test(p.brief.format) ? '16:9' : /1:1/.test(p.brief.format) ? '1:1' : '9:16');
+  fin = {
+    projectId: p.id,
+    order: withClips.map((f) => f.id),
+    include: Object.fromEntries(withClips.map((f) => [f.id, true])),
+    take: Object.fromEntries(withClips.map((f) => { const t = doneTakes(f); return [f.id, t[t.length - 1].i]; })), // newest take
+    aspect: s?.aspect || guessAspect,
+    resolution: s?.resolution || '1080p',
+    transition: s?.transition || 'cut',
+    fadeDuration: s?.fadeDuration || 0.5,
+  };
+}
+
+function renderFinal(el) {
+  const p = project;
+  initFinal(p);
+  const ve = config.engines.video;
+  const fr = (id) => p.frames.find((f) => f.id === id);
+  const chosen = fin.order.filter((id) => fin.include[id]);
+  const total = chosen.reduce((s, id) => s + (Number(fr(id).jobs[fin.take[id]]?.duration) || 0), 0)
+    - (fin.transition === 'fade' ? Math.max(0, chosen.length - 1) * fin.fadeDuration : 0);
+  const busyNow = p.final?.status === 'processing';
+  const opt = (vals, cur) => vals.map((v) => `<option value="${v[0]}" ${String(v[0]) === String(cur) ? 'selected' : ''}>${v[1]}</option>`).join('');
+
+  el.innerHTML = `
+    ${config.keys.ffmpeg ? '' : `<div class="panel" style="border-color:var(--bad)">⚠️ ffmpeg לא מותקן במחשב. התקן אותו (Mac: <code>brew install ffmpeg</code> · Windows: <code>winget install ffmpeg</code>) והפעל מחדש את האפליקציה.</div>`}
+    <div class="panel">
+      <div class="toolbar">
+        <label>יחס</label><select id="f_aspect">${opt([['9:16', '9:16'], ['16:9', '16:9'], ['1:1', '1:1']], fin.aspect)}</select>
+        <label>רזולוציה</label><select id="f_res">${opt([['720p', '720p'], ['1080p', '1080p']], fin.resolution)}</select>
+        <label>מעבר</label><select id="f_tr">${opt([['cut', 'חיתוך ישר'], ['fade', 'מעבר רך (crossfade)']], fin.transition)}</select>
+        ${fin.transition === 'fade' ? `<label>משך מעבר</label><select id="f_fade">${opt([[0.3, '0.3 שנ׳'], [0.5, '0.5 שנ׳'], [0.8, '0.8 שנ׳'], [1, '1 שנ׳']], fin.fadeDuration)}</select>` : ''}
+        <span style="flex:1"></span>
+        <span class="badge">${chosen.length} קליפים · ~${Math.max(0, Math.round(total * 10) / 10)} שנ׳</span>
+        <button id="assemble" class="primary" ${!config.keys.ffmpeg || !chosen.length || busyNow ? 'disabled' : ''}>🎬 חבר לסרטון אחד</button>
+      </div>
+      <small style="color:var(--muted)">החיבור נעשה אצלך במחשב (ffmpeg) ולא עולה קרדיטים. קליפים בלי סאונד מקבלים שקט, כך שהסרטון תמיד מסונכרן.</small>
+    </div>
+
+    ${p.final?.status ? `<div class="panel">
+      ${busyNow ? '<span class="spin">⏳</span> מחבר את הקליפים... זה יכול לקחת דקה-שתיים.' : ''}
+      ${p.final.status === 'failed' ? `<span class="badge bad">החיבור נכשל</span> <small>${esc(p.final.error)}</small>` : ''}
+      ${p.final.status === 'done' ? `<div class="row" style="justify-content:space-between"><h3 style="margin:0">✅ הסרטון הסופי</h3>
+          <span><bdi dir="ltr">${esc(p.final.width)}×${esc(p.final.height)}</bdi> · ${esc(p.final.duration)} שנ׳ · <a href="${esc(p.final.url)}" download="${esc(p.title)}.mp4" style="color:var(--accent)">⬇ הורד</a></span></div>
+        <video src="${esc(p.final.url)}" controls style="width:100%;max-height:70vh;margin-top:10px;background:#000;border-radius:8px"></video>` : ''}
+      ${(p.final.history || []).length > 1 ? `<details style="margin-top:10px"><summary>גרסאות קודמות</summary>${p.final.history.slice(1).map((h) => `<div>• <a href="${esc(h.url)}" target="_blank" style="color:var(--accent)">${new Date(h.createdAt).toLocaleString('he-IL')}</a> · ${esc(h.duration)} שנ׳ · ${esc(h.settings.resolution)} ${esc(h.settings.transition)}</div>`).join('')}</details>` : ''}
+    </div>` : ''}
+
+    <div class="panel">
+      <h3>סדר הקליפים</h3>
+      <table class="order">${fin.order.map((id, pos) => {
+        const f = fr(id); const takes = doneTakes(f); const cur = f.jobs[fin.take[id]];
+        return `<tr data-id="${id}" style="${fin.include[id] ? '' : 'opacity:.45'}">
+          <td><input type="checkbox" class="inc" ${fin.include[id] ? 'checked' : ''}></td>
+          <td><strong>${pos + 1}.</strong> פריים ${f.index + 1} · ${esc(f.scene || '')}</td>
+          <td><video src="${esc(cur?.url)}" muted loop onmouseenter="this.play()" onmouseleave="this.pause()" style="height:70px;border-radius:6px;background:#000"></video></td>
+          <td><select class="take">${takes.map((t) => `<option value="${t.i}" ${t.i === fin.take[id] ? 'selected' : ''}>${esc(ve[t.engine]?.label || t.engine)} ${esc(t.resolution)} · ${esc(t.duration)}שנ׳ · ${new Date(t.createdAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}</option>`).join('')}</select></td>
+          <td style="white-space:nowrap"><button class="small up" ${pos ? '' : 'disabled'}>▲</button> <button class="small down" ${pos < fin.order.length - 1 ? '' : 'disabled'}>▼</button></td>
+        </tr>`;
+      }).join('')}</table>
+      ${p.frames.some((f) => f.imageApproved && !doneTakes(f).length) ? `<small style="color:var(--warn)">יש פריימים מאושרים שעדיין אין להם קליפ מוכן — הם לא ייכללו.</small>` : ''}
+    </div>`;
+
+  const set = (k, v) => { fin[k] = v; render(); };
+  $('#f_aspect').onchange = (e) => set('aspect', e.target.value);
+  $('#f_res').onchange = (e) => set('resolution', e.target.value);
+  $('#f_tr').onchange = (e) => set('transition', e.target.value);
+  $('#f_fade') && ($('#f_fade').onchange = (e) => set('fadeDuration', Number(e.target.value)));
+  el.querySelectorAll('table.order tr').forEach((tr) => {
+    const id = tr.dataset.id, i = fin.order.indexOf(id);
+    const swap = (j) => { [fin.order[i], fin.order[j]] = [fin.order[j], fin.order[i]]; render(); };
+    tr.querySelector('.inc').onchange = (e) => { fin.include[id] = e.target.checked; render(); };
+    tr.querySelector('.take').onchange = (e) => { fin.take[id] = Number(e.target.value); render(); };
+    tr.querySelector('.up').onclick = () => swap(i - 1);
+    tr.querySelector('.down').onclick = () => swap(i + 1);
+  });
+  $('#assemble').onclick = () => busy($('#assemble'), async () => {
+    project = await api('POST', `/api/projects/${p.id}/assemble`, {
+      items: chosen.map((id) => ({ frameId: id, jobIndex: fin.take[id] })),
+      aspect: fin.aspect, resolution: fin.resolution, transition: fin.transition, fadeDuration: fin.fadeDuration,
+    });
+    render();
+  });
+
+  if (busyNow) pollTimer = setInterval(async () => {
+    project = await api('GET', `/api/projects/${p.id}`);
+    if (project.final?.status !== 'processing') { render(); toast(project.final.status === 'done' ? 'הסרטון מוכן 🎬' : 'החיבור נכשל', project.final.status !== 'done'); }
+  }, 2000);
 }
 
 init().catch((e) => toast(e.message, true));

@@ -9,6 +9,8 @@ if (fs.existsSync(path.join(ROOT, '.env'))) process.loadEnvFile(path.join(ROOT, 
 const store = await import('./lib/store.js');
 const openai = await import('./lib/openai.js');
 const hf = await import('./lib/higgsfield.js');
+const assembler = await import('./lib/assemble.js');
+const HAS_FFMPEG = assembler.ffmpegAvailable();
 const ENGINES = JSON.parse(fs.readFileSync(path.join(ROOT, 'engines.json'), 'utf8'));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 
@@ -93,6 +95,7 @@ route('GET', '/api/config', () => ({
   keys: {
     openai: !!process.env.OPENAI_API_KEY,
     higgsfield: !!(process.env.HIGGSFIELD_API_KEY && process.env.HIGGSFIELD_API_SECRET),
+    ffmpeg: HAS_FFMPEG,
   },
 }));
 
@@ -245,6 +248,38 @@ route('POST', '/api/projects/:id/render/refresh', async ({ id }) => {
     } catch (e) { j.lastError = e.message; }
   }
   return store.saveProject(p);
+});
+
+// Stage 4: join the clips into one video (local ffmpeg, no credits)
+// items: [{ frameId, jobIndex }] in the order they should appear
+route('POST', '/api/projects/:id/assemble', ({ id }, { items, aspect = '9:16', resolution = '1080p', transition = 'cut', fadeDuration = 0.5 }) => {
+  if (!HAS_FFMPEG) throw err(400, 'ffmpeg is not installed on this computer');
+  const p = store.getProject(id);
+  if (p.final?.status === 'processing') throw err(409, 'A video is already being joined - wait for it to finish');
+  if (!Array.isArray(items) || !items.length) throw err(400, 'No clips selected');
+  if (!assembler.SIZES[aspect]?.[resolution]) throw err(400, 'Unsupported aspect ratio or resolution');
+  const clips = items.map(({ frameId, jobIndex }) => {
+    const f = findFrame(p, frameId);
+    const j = f.jobs[jobIndex];
+    if (!j || j.status !== 'completed' || !j.url) throw err(400, `Frame ${f.index + 1}: the selected take has not finished rendering`);
+    return j.url;
+  });
+  const settings = { aspect, resolution, transition, fadeDuration, items };
+  p.final = { status: 'processing', settings, startedAt: new Date().toISOString(), history: p.final?.history || [] };
+  store.saveProject(p);
+
+  assembler.assemble(clips, settings).then((out) => {
+    const q = store.getProject(id);
+    q.final = { ...q.final, status: 'done', ...out, finishedAt: new Date().toISOString(), error: null };
+    q.final.history = [{ url: out.url, duration: out.duration, settings, createdAt: q.final.finishedAt }, ...(q.final.history || [])].slice(0, 10);
+    store.saveProject(q);
+  }).catch((e) => {
+    console.error('assemble:', e.message);
+    const q = store.getProject(id);
+    q.final = { ...q.final, status: 'failed', error: e.message };
+    store.saveProject(q);
+  });
+  return p;
 });
 
 // ---------- server ----------

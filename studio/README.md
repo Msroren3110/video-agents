@@ -10,10 +10,16 @@ choose the render engine and resolution, and only after your approval does it se
 3. **Render** – for each frame choose an engine (DoP / Kling / Seedance...), resolution and duration → the confirmation screen shows a summary →
    only after you tick "I approve" are the jobs sent to Higgsfield. Status refreshes automatically, and the finished video appears in the frame.
 
+4. **Final video** – join all the clips into one video: choose the order, the take for each frame,
+   the aspect ratio, the resolution (720p/1080p) and the transition (straight cut or a soft crossfade). Joining runs on your computer with ffmpeg
+   and costs no credits. Clips without sound get silence so the video stays in sync. The last 10 versions are kept.
+
 The server rejects a render without explicit approval or for an unapproved frame (protection for your credits).
 
 ## Install
-Requires Node.js 20.12 or later. No external dependencies.
+Requires Node.js 20.12 or later and **ffmpeg** (for joining the clips). No other dependencies.
+- Mac: `brew install ffmpeg` · Windows: `winget install ffmpeg` · Linux: `sudo apt install ffmpeg`
+- If ffmpeg is not on your PATH, set `FFMPEG_PATH` and `FFPROBE_PATH` in `.env`.
 ```bash
 cd studio
 cp .env.example .env     # fill in your keys
