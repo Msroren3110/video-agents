@@ -62,14 +62,20 @@ function checkAuth(req) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** Image URL that Higgsfield can fetch */
-function publicImageUrl(frame) {
-  if (frame.image?.remoteUrl) return frame.image.remoteUrl;
-  const local = frame.image?.localPath;
-  if (!local) throw err(400, `Frame ${frame.index + 1} has no image`);
-  if (process.env.PUBLIC_BASE_URL) return process.env.PUBLIC_BASE_URL.replace(/\/$/, '') + local;
-  const buf = fs.readFileSync(path.join(store.MEDIA_DIR, path.basename(local)));
-  return `data:image/png;base64,${buf.toString('base64')}`; // fallback; set PUBLIC_BASE_URL if Higgsfield rejects data URIs
+/** Upload the frame image to Higgsfield once (cached on the frame) and return its URL */
+async function higgsfieldImageUrl(frame) {
+  const img = frame.image;
+  if (!img) throw err(400, `Frame ${frame.index + 1} has no image`);
+  if (img.hfUrl) return img.hfUrl;
+  let buf;
+  if (img.localPath) buf = fs.readFileSync(path.join(store.MEDIA_DIR, path.basename(img.localPath)));
+  else {
+    const r = await fetch(img.remoteUrl);
+    if (!r.ok) throw err(502, `Could not download the image for frame ${frame.index + 1}`);
+    buf = Buffer.from(await r.arrayBuffer());
+  }
+  img.hfUrl = await hf.upload(buf, 'image/png');
+  return img.hfUrl;
 }
 
 const findFrame = (p, fid) => {
@@ -87,7 +93,6 @@ route('GET', '/api/config', () => ({
   keys: {
     openai: !!process.env.OPENAI_API_KEY,
     higgsfield: !!(process.env.HIGGSFIELD_API_KEY && process.env.HIGGSFIELD_API_SECRET),
-    publicBaseUrl: !!process.env.PUBLIC_BASE_URL,
   },
 }));
 
@@ -208,13 +213,14 @@ route('POST', '/api/projects/:id/render', async ({ id }, { frameIds, confirm }) 
   const results = [];
   for (const f of targets) {
     const eng = ENGINES.video[f.render.engine];
-    const body = {
-      image_url: publicImageUrl(f),
-      prompt: [f.motion_prompt, f.camera && f.camera !== 'static' ? `Camera: ${f.camera}.` : ''].filter(Boolean).join(' '),
-      duration: Number(f.render.duration) || eng.durations[0],
-      resolution: f.render.resolution,
-    };
+    let body;
     try {
+      body = {
+        image_url: await higgsfieldImageUrl(f), // uploaded to Higgsfield automatically
+        prompt: [f.motion_prompt, f.camera && f.camera !== 'static' ? `Camera: ${f.camera}.` : ''].filter(Boolean).join(' '),
+        duration: Number(f.render.duration) || eng.durations[0],
+        resolution: f.render.resolution,
+      };
       const sub = await hf.submit(eng.path, body);
       f.jobs.push({ requestId: sub.requestId, statusUrl: sub.statusUrl, engine: f.render.engine, resolution: body.resolution, duration: body.duration, status: 'queued', url: null, createdAt: new Date().toISOString() });
       results.push({ frame: f.index + 1, ok: true });
@@ -245,8 +251,7 @@ route('POST', '/api/projects/:id/render/refresh', async ({ id }) => {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
-    // /media/ has random file names and stays open so Higgsfield can fetch frame images
-    if (!url.pathname.startsWith('/media/') && !checkAuth(req)) {
+    if (!checkAuth(req)) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Studio"' });
       return res.end('Authentication required');
     }

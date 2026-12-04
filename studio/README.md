@@ -23,8 +23,7 @@ npm start                # http://localhost:3000
 ## Keys
 - **OpenAI** – an API key from platform.openai.com (a ChatGPT Plus subscription does not include the API; you need a separate API account with credit).
 - **Higgsfield** – an API key and secret from your Higgsfield account (cloud.higgsfield.ai).
-- **PUBLIC_BASE_URL** – Higgsfield needs to fetch the frame image from a URL. Because the images are created in GPT and stored on your computer,
-  set up a tunnel (`ngrok http 3000` or `cloudflared tunnel --url http://localhost:3000`) and put its address here.
+- The frame images are uploaded to Higgsfield automatically when you send them to render (no ngrok or public address needed).
 
 ## Engines and resolutions
 The image settings (GPT) and the video engines, resolutions and durations are defined in `engines.json`; add or change models as they appear in your Higgsfield account.

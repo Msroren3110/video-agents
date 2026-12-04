@@ -1,8 +1,11 @@
-// Higgsfield API adapter. Model paths live in engines.json.
-// Auth: "Authorization: Key <key>:<secret>". If your account uses a different scheme,
-// only this file needs to change.
+// Higgsfield API adapter, built to match Higgsfield's official client (higgsfield-client):
+//   Authorization: Key <key>:<secret>, base https://api.higgsfield.ai
+//   POST /<model path>                 -> { request_id, status_url, cancel_url }
+//   GET  /requests/<id>/status         -> { status: queued|in_progress|completed|failed|nsfw|canceled, ... }
+//   POST /files/generate-upload-url    -> { public_url, upload_url, upload_headers? } then PUT the file to upload_url
+// Model paths live in engines.json.
 
-const base = () => (process.env.HIGGSFIELD_BASE_URL || 'https://platform.higgsfield.ai').replace(/\/$/, '');
+const base = () => (process.env.HIGGSFIELD_BASE_URL || 'https://api.higgsfield.ai').replace(/\/$/, '');
 
 function headers() {
   const { HIGGSFIELD_API_KEY: k, HIGGSFIELD_API_SECRET: s } = process.env;
@@ -38,4 +41,13 @@ export async function status(requestId, statusUrl) {
   else if (['failed', 'error', 'nsfw', 'canceled', 'cancelled'].includes(s)) norm = 'failed';
   else if (['queued', 'pending', 'waiting'].includes(s)) norm = 'queued';
   return { status: norm, rawStatus: s, url, raw: data };
+}
+
+/** Upload a file to Higgsfield storage. Returns the public URL Higgsfield models can read. */
+export async function upload(buffer, contentType = 'image/png') {
+  const slot = await req('POST', `${base()}/files/generate-upload-url`, { content_type: contentType });
+  if (!slot.upload_url || !slot.public_url) throw Object.assign(new Error('Higgsfield did not return an upload URL: ' + JSON.stringify(slot).slice(0, 300)), { status: 502 });
+  const put = await fetch(slot.upload_url, { method: 'PUT', headers: slot.upload_headers || { 'Content-Type': contentType }, body: buffer });
+  if (!put.ok) throw Object.assign(new Error(`Upload to Higgsfield failed (${put.status})`), { status: 502 });
+  return slot.public_url;
 }

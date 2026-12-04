@@ -241,7 +241,6 @@ function renderRender(el) {
   const frames = p.frames.filter((f) => f.imageApproved);
   const firstEngine = Object.keys(ve)[0];
   el.innerHTML = `
-    ${config.keys.publicBaseUrl ? '' : `<div class="panel" style="border-color:var(--warn)">⚠️ PUBLIC_BASE_URL לא מוגדר — תמונות שנוצרו ב-GPT יישלחו כ-data URI. אם Higgsfield דוחה אותן, הגדר כתובת ציבורית (ngrok / Cloudflare Tunnel) ב-.env.</div>`}
     <div class="panel">
       <div class="toolbar">
         <strong>החל על כל הנבחרים:</strong>
