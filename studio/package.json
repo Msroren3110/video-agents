@@ -1,0 +1,11 @@
+{
+  "name": "video-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal studio: script -> storyboard -> per-frame animation -> render on Higgsfield, with approval at every step",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "start": "node server.js"
+  }
+}

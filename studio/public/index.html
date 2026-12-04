@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>הסטודיו שלי</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>🎬 הסטודיו שלי</h1>
+    <div id="keys"></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <button id="newProject" class="primary">+ פרויקט חדש</button>
+      <ul id="projects"></ul>
+    </aside>
+    <main id="main">
+      <div class="empty">בחר פרויקט או צור חדש כדי להתחיל.</div>
+    </main>
+  </div>
+
+  <dialog id="confirmDialog">
+    <h2>אישור שליחה לרינדור</h2>
+    <p>הפריימים הבאים יישלחו ל-Higgsfield ויחויבו מהקרדיטים שלך:</p>
+    <table id="confirmTable"></table>
+    <label class="check"><input type="checkbox" id="confirmCheck"> בדקתי ואני מאשר שליחה לרינדור</label>
+    <div class="row">
+      <button id="confirmGo" class="danger" disabled>שלח לרינדור</button>
+      <button id="confirmCancel">ביטול</button>
+    </div>
+  </dialog>
+
+  <div id="toast"></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
