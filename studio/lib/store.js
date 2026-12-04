@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || new URL('../data', import.meta.url).pathname);
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || fileURLToPath(new URL('../data', import.meta.url)));
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 fs.mkdirSync(MEDIA_DIR, { recursive: true });

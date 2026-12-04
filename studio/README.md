@@ -41,14 +41,19 @@ After the final video is ready, the "✨ Music and subtitles" panel appears. Eac
 > ⚠️ The lip-sync model names on the Higgsfield API (`path` and `body` under `lipsync` in `engines.json`) are not verified –
 > check them in your Higgsfield account and adjust if needed. Each lip-sync clip is limited to the engine's lengths (for example 2–15 seconds).
 
-## Install
-Requires Node.js 20.12 or later and **ffmpeg** (for joining the clips). No other dependencies.
-- Mac: `brew install ffmpeg` · Windows: `winget install ffmpeg` · Linux: `sudo apt install ffmpeg`
+## Install and run on your computer
+**One-time setup:**
+1. Install **Node.js** (LTS version) from nodejs.org.
+2. Install **ffmpeg**: Mac – `brew install ffmpeg` · Windows – `winget install ffmpeg`.
+3. Download the code to your computer (ZIP from GitHub, or `git clone`).
+
+**Starting:** double-click `start-mac.command` (Mac) or `start-windows.bat` (Windows) in the `studio` folder.
+The browser opens by itself at http://localhost:3000. Keep the black window open while you work; closing it stops the app.
+
+Or from the terminal: `cd studio && node server.js`
+
 - If ffmpeg is not on your PATH, set `FFMPEG_PATH` and `FFPROBE_PATH` in `.env`.
-```bash
-cd studio
-npm start                # http://localhost:3000
-```
+- All your projects, images and videos are saved in `studio/data`. Back up that folder if you want to keep everything.
 
 ## Connecting your accounts (once)
 Open **⚙️ Connections** at the top of the app (it also opens automatically on first launch). For each service there are step-by-step instructions
