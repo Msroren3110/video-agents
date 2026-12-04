@@ -16,6 +16,16 @@ choose the render engine and resolution, and only after your approval does it se
 
 The server rejects a render without explicit approval or for an unapproved frame (protection for your credits).
 
+## ✨ Music and subtitles (optional)
+After the final video is ready, the "✨ Music and subtitles" panel appears. Each option is a separate choice, and you get a **new version** without touching the original:
+- **🎵 Background music** – upload a file, then set the music volume, the volume of the video's own sound, which second to start from, fade in/out,
+  and automatic lowering of the music while there is talking or singing. Music shorter than the video loops.
+- **💬 Hebrew subtitles** – fill them automatically from the **song lyrics**, from the **storyboard text**, or by **automatic transcription** of the video,
+  then edit the text and timing. Choose position, size, style (white with outline / yellow / dark background) and font.
+  Burn them into the video, or create only an **SRT** file to upload to Instagram/YouTube. The text is shown right-to-left correctly,
+  including punctuation, numbers and English words.
+- Runs on your computer (ffmpeg) and costs no credits.
+
 ## 🎤 Music video with lip-sync ("+ 🎤 Song clip" button)
 1. **Song and character** – upload the song, choose all of it or a section (start/end from the player, or type them in) →
    the lyrics are transcribed automatically with timestamps (GPT Whisper), and you can fix them. Upload an image of your character and describe it –

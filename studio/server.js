@@ -10,6 +10,7 @@ const store = await import('./lib/store.js');
 const openai = await import('./lib/openai.js');
 const hf = await import('./lib/higgsfield.js');
 const assembler = await import('./lib/assemble.js');
+const finisher = await import('./lib/finish.js');
 const HAS_FFMPEG = assembler.ffmpegAvailable();
 // ---------- connections (keys saved from the app, in data/settings.json; .env still works as a fallback) ----------
 const SETTINGS_FILE = path.join(store.DATA_DIR, 'settings.json');
@@ -89,7 +90,7 @@ function send(res, status, data) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.svg': 'image/svg+xml',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
+  '.srt': 'application/x-subrip; charset=utf-8', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
 function serveFile(req, res, dir, rel) {
   const p = path.normalize(path.join(dir, decodeURIComponent(rel)));
   if (!p.startsWith(dir) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) return false;
@@ -273,6 +274,28 @@ route('PUT', '/api/projects/:id', ({ id }, body) => {
     }
   }
   if (body.autoAssemble !== undefined) p.autoAssemble = !!body.autoAssemble;
+  if (body.finish) {
+    const f = finishDefaults(p), b = body.finish;
+    const num = (v, lo, hi, d) => (v === undefined ? d : Math.min(hi, Math.max(lo, Number(v) || 0)));
+    const pick = (v, list, d) => (list.includes(v) ? v : d);
+    p.finish = {
+      clipVolume: num(b.clipVolume, 0, 2, f.clipVolume),
+      music: { ...f.music, ...(b.music && {
+        enabled: b.music.enabled ?? f.music.enabled,
+        volume: num(b.music.volume, 0, 2, f.music.volume), start: num(b.music.start, 0, 36000, f.music.start),
+        fadeIn: num(b.music.fadeIn, 0, 10, f.music.fadeIn), fadeOut: num(b.music.fadeOut, 0, 10, f.music.fadeOut), duck: b.music.duck ?? f.music.duck,
+      }) },
+      subtitles: { ...f.subtitles, ...(b.subtitles && {
+        enabled: b.subtitles.enabled ?? f.subtitles.enabled,
+        burn: b.subtitles.burn ?? f.subtitles.burn,
+        font: String(b.subtitles.font ?? f.subtitles.font).replace(/[,\n]/g, '').slice(0, 40) || 'Arial',
+        size: pick(b.subtitles.size ?? f.subtitles.size, ['s', 'm', 'l'], 'm'),
+        style: pick(b.subtitles.style ?? f.subtitles.style, ['outline', 'yellow', 'box'], 'outline'),
+        position: pick(b.subtitles.position ?? f.subtitles.position, ['bottom', 'middle', 'top'], 'bottom'),
+        lines: Array.isArray(b.subtitles.lines) ? finisher.normalizeLines(b.subtitles.lines) : f.subtitles.lines,
+      }) },
+    };
+  }
   if (body.character?.description !== undefined) p.character = { ...(p.character || {}), description: body.character.description };
   if (Array.isArray(body.song?.lyrics) && p.song) {
     p.song.lyrics = body.song.lyrics
@@ -298,6 +321,13 @@ route('POST', '/api/projects/:id/upload/:kind', async ({ id, kind }, buf, url) =
     if (!duration) throw err(400, 'Could not read the audio file');
     p.song = { original, name, duration, start: 0, end: duration, segment: null, segmentDuration: 0, lyrics: [] };
     p.mode = 'song';
+  } else if (kind === 'music') {
+    if (!['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'].includes(ext)) throw err(400, 'Unsupported audio file (mp3, wav, m4a, aac, ogg, flac)');
+    const file = store.saveMedia(buf, ext);
+    const { duration } = await assembler.probe(mediaFile(file));
+    if (!duration) throw err(400, 'Could not read the audio file');
+    const f = finishDefaults(p);
+    p.finish = { ...f, music: { ...f.music, enabled: true, file, name, duration } };
   } else if (kind === 'character') {
     if (!['png', 'jpg', 'jpeg', 'webp'].includes(ext)) throw err(400, 'Unsupported image (png, jpg, webp)');
     p.character = { ...(p.character || {}), image: store.saveMedia(buf, ext) };
@@ -555,6 +585,88 @@ function startAssemble(p, { items, aspect = '9:16', resolution = '1080p', transi
 }
 
 route('POST', '/api/projects/:id/assemble', ({ id }, body) => startAssemble(store.getProject(id), body));
+
+// ---------- finishing: background music + Hebrew subtitles (optional, on top of the final video) ----------
+function finishDefaults(p) {
+  const f = p.finish || {};
+  return {
+    clipVolume: f.clipVolume ?? 1,
+    music: { enabled: false, file: null, name: '', duration: 0, volume: p.mode === 'song' ? 0.15 : 0.3, start: 0, fadeIn: 1, fadeOut: 2, duck: true, ...(f.music || {}) },
+    subtitles: { enabled: false, lines: [], burn: true, font: 'Arial', size: 'm', style: 'outline', position: 'bottom', ...(f.subtitles || {}) },
+  };
+}
+
+// Fill the subtitle lines from a source; the user can edit them afterwards
+route('POST', '/api/projects/:id/subtitles/generate', async ({ id }, { source }) => {
+  const p = store.getProject(id);
+  if (p.final?.status !== 'done') throw err(400, 'Create the final video first');
+  let lines = [];
+  if (source === 'lyrics') {
+    if (p.mode !== 'song' || !p.song?.lyrics?.length) throw err(400, 'This project has no song lyrics');
+    lines = p.song.lyrics.map((l) => ({ ...l }));
+  } else if (source === 'storyboard') {
+    let tl = p.final.timeline;
+    if (!tl) { // older videos: rebuild the timeline from the frames / takes
+      let t = 0;
+      tl = (p.final.settings?.items || []).map((it) => {
+        const f = p.frames.find((x) => x.id === it.frameId);
+        const d = p.mode === 'song' ? Number(f?.duration) || 0 : Number(f?.jobs?.[it.jobIndex]?.duration) || 0;
+        const seg = { start: t, end: t + d }; t += d - (p.final.settings?.transition === 'fade' ? Number(p.final.settings.fadeDuration) || 0 : 0); return seg;
+      });
+    }
+    (p.final.settings?.items || []).forEach((it, i) => {
+      const f = p.frames.find((x) => x.id === it.frameId);
+      const text = f?.voiceover || (p.mode === 'song' ? f?.lyrics?.replace(/ \/ /g, ' ') : '');
+      if (f && tl[i] && text) lines.push(...finisher.splitToLines(text, tl[i].start, tl[i].end));
+    });
+    if (!lines.length) throw err(400, 'The storyboard frames have no text (voice-over / lyrics) to use');
+  } else if (source === 'transcribe') {
+    const small = await assembler.cutAudio(mediaFile(p.final.url), 0, p.final.duration, 'mp3-small');
+    try { lines = await openai.transcribe(fs.readFileSync(small.file), { language: languageCode(p.brief.language) }); } finally { fs.rmSync(small.file, { force: true }); }
+    if (!lines.length) throw err(400, 'No speech or singing was found in the video');
+  } else throw err(400, 'Unknown source');
+  const f = finishDefaults(p);
+  p.finish = { ...f, subtitles: { ...f.subtitles, enabled: true, lines: finisher.normalizeLines(lines, p.final.duration) } };
+  return store.saveProject(p);
+});
+
+route('POST', '/api/projects/:id/finish', ({ id }) => {
+  if (!HAS_FFMPEG) throw err(400, 'ffmpeg is not installed on this computer');
+  const p = store.getProject(id);
+  if (p.final?.status !== 'done') throw err(400, 'Create the final video first');
+  if (p.finished?.status === 'processing') throw err(409, 'Already working on it - wait for it to finish');
+  const f = finishDefaults(p);
+  const music = f.music.enabled && f.music.file ? { ...f.music, file: mediaFile(f.music.file) } : null;
+  const subtitles = f.subtitles.enabled ? f.subtitles : null;
+  if (subtitles && !subtitles.lines.length) throw err(400, 'There are no subtitle lines - generate or type them first');
+  if (!music && !subtitles && f.clipVolume === 1) throw err(400, 'Choose music and/or subtitles first');
+  const base = p.final.url;
+  p.finished = { status: 'processing', base, startedAt: new Date().toISOString(), history: p.finished?.history || [] };
+  store.saveProject(p);
+  finisher.finish(mediaFile(base), { music, subtitles, clipVolume: f.clipVolume }).then((out) => {
+    const q = store.getProject(id);
+    q.finished = { ...q.finished, status: 'done', ...out, error: null, finishedAt: new Date().toISOString(),
+      summary: { music: music ? f.music.name : null, subtitles: subtitles ? (subtitles.burn ? 'burned' : 'srt') : null } };
+    q.finished.history = [{ url: out.url, srt: out.srt, createdAt: q.finished.finishedAt, summary: q.finished.summary }, ...(q.finished.history || [])].slice(0, 10);
+    store.saveProject(q);
+  }).catch((e) => {
+    console.error('finish:', e.message);
+    const q = store.getProject(id);
+    q.finished = { ...q.finished, status: 'failed', error: e.message };
+    store.saveProject(q);
+  });
+  return p;
+});
+
+// Jobs that were running when the app was closed can't finish - unlock them so they can be started again
+for (const { id } of store.listProjects()) {
+  const p = store.getProject(id);
+  let changed = false;
+  for (const k of ['final', 'finished']) {
+    if (p[k]?.status === 'processing') { p[k] = { ...p[k], status: 'failed', error: 'Interrupted - the app was closed while this was running. Start it again.' }; changed = true; }
+  }
+  if (changed) store.saveProject(p);
+}
 
 // ---------- server ----------
 const server = http.createServer(async (req, res) => {

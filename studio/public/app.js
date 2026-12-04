@@ -715,6 +715,125 @@ function pollFinal(p) {
     project = await api('GET', `/api/projects/${p.id}`);
     if (project.final?.status !== 'processing') { render(); toast(project.final.status === 'done' ? 'הסרטון מוכן 🎬' : 'החיבור נכשל', project.final.status !== 'done'); }
   }, 2000);
+  else if (p.finished?.status === 'processing') pollTimer = setInterval(async () => {
+    project = await api('GET', `/api/projects/${p.id}`);
+    if (project.finished?.status !== 'processing') { render(); toast(project.finished.status === 'done' ? 'הגרסה הסופית מוכנה ✨' : 'יצירת הגרסה נכשלה', project.finished.status !== 'done'); }
+  }, 2000);
+}
+
+// ---------- music + Hebrew subtitles (optional finishing pass) ----------
+function finishOpts(p) {
+  const f = p.finish || {};
+  return {
+    clipVolume: f.clipVolume ?? 1,
+    music: { enabled: false, file: null, name: '', volume: p.mode === 'song' ? 0.15 : 0.3, start: 0, fadeIn: 1, fadeOut: 2, duck: true, ...(f.music || {}) },
+    subtitles: { enabled: false, lines: [], burn: true, font: 'Arial', size: 'm', style: 'outline', position: 'bottom', ...(f.subtitles || {}) },
+  };
+}
+
+function finishPanelHtml(p) {
+  if (p.final?.status !== 'done') return '';
+  const o = finishOpts(p), m = o.music, sb = o.subtitles, fin = p.finished;
+  const pct = (v) => Math.round(v * 100);
+  const sel = (id, vals, cur) => `<select id="${id}">${vals.map(([v, t]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  const busyNow = fin?.status === 'processing';
+  return `<div class="panel" id="finishPanel">
+    <h3 style="margin-top:0">✨ מוזיקה וכתוביות <small style="color:var(--muted);font-weight:normal">— אופציונלי, יוצר גרסה חדשה בלי לגעת בסרטון המקורי</small></h3>
+    <div class="split">
+      <div class="panel" style="margin:0;background:var(--panel2)">
+        <label style="font-size:16px"><input type="checkbox" id="mOn" ${m.enabled ? 'checked' : ''}> 🎵 הוסף מוזיקת רקע</label>
+        ${m.enabled ? `
+          ${p.mode === 'song' ? '<p style="color:var(--warn);font-size:13px">השיר שלך כבר פס הקול — מוזיקה נוספת תתערבב איתו (טוב לאווירה/אפקטים בעוצמה נמוכה).</p>' : ''}
+          <div style="margin:10px 0">${m.file ? `<strong>${esc(m.name)}</strong> <small style="color:var(--muted)">(${fmtT(m.duration)})</small>
+            <audio src="${esc(m.file)}" controls style="width:100%;margin-top:6px"></audio>` : ''}
+            <label style="display:block;margin-top:6px">${m.file ? 'החלף קובץ' : 'בחר קובץ מוזיקה (mp3 / wav / m4a)'}: <input type="file" id="mFile" accept="audio/*"></label></div>
+          <div class="field"><label>עוצמת המוזיקה: <b id="mVolV">${pct(m.volume)}%</b></label><input type="range" id="mVol" min="0" max="100" value="${pct(m.volume)}" style="width:100%"></div>
+          <div class="field"><label>עוצמת הסאונד של הסרטון ${p.mode === 'song' ? '(השיר)' : '(הקליפים)'}: <b id="cVolV">${pct(o.clipVolume)}%</b></label><input type="range" id="cVol" min="0" max="100" value="${pct(o.clipVolume)}" style="width:100%"></div>
+          <div class="row">
+            <div class="field"><label>התחל מהשנייה</label><input id="mStart" type="number" min="0" step="0.5" value="${m.start}" style="width:80px"></div>
+            <div class="field"><label>כניסה הדרגתית</label>${sel('mFadeIn', [[0, 'בלי'], [1, '1 שנ׳'], [2, '2 שנ׳'], [3, '3 שנ׳']], m.fadeIn)}</div>
+            <div class="field"><label>יציאה הדרגתית</label>${sel('mFadeOut', [[0, 'בלי'], [1, '1 שנ׳'], [2, '2 שנ׳'], [3, '3 שנ׳'], [5, '5 שנ׳']], m.fadeOut)}</div>
+          </div>
+          <label><input type="checkbox" id="mDuck" ${m.duck ? 'checked' : ''}> הנמך את המוזיקה אוטומטית כשיש דיבור / שירה</label>
+          <small style="display:block;color:var(--muted)">מוזיקה קצרה מהסרטון מתנגנת בלופ.</small>` : ''}
+      </div>
+
+      <div class="panel" style="margin:0;background:var(--panel2)">
+        <label style="font-size:16px"><input type="checkbox" id="sOn" ${sb.enabled ? 'checked' : ''}> 💬 הוסף כתוביות בעברית</label>
+        ${sb.enabled ? `
+          <div class="row" style="margin:10px 0"><small style="color:var(--muted)">מלא אוטומטית מ:</small>
+            ${p.mode === 'song' ? '<button class="small" data-src="lyrics">🎵 מילות השיר</button>' : ''}
+            <button class="small" data-src="storyboard">📝 הטקסט בסטוריבורד</button>
+            <button class="small" data-src="transcribe" ${config.keys.openai ? '' : 'disabled'}>🎙 תמלול אוטומטי</button></div>
+          <table id="subs">${sb.lines.map((l) => `<tr>
+            <td style="width:64px"><input class="ltr ss" value="${l.start}" size="4"></td><td style="width:64px"><input class="ltr se" value="${l.end}" size="4"></td>
+            <td><input class="st" value="${esc(l.text)}" style="width:100%"></td><td style="width:34px"><button class="small del">✕</button></td></tr>`).join('')
+            || '<tr><td colspan="4" style="color:var(--muted)">אין עדיין שורות — מלא אוטומטית או הוסף ידנית.</td></tr>'}</table>
+          <button class="small" id="addSub">+ שורה</button>
+          <div class="row" style="margin-top:10px">
+            <div class="field"><label>מיקום</label>${sel('sPos', [['bottom', 'למטה'], ['middle', 'אמצע'], ['top', 'למעלה']], sb.position)}</div>
+            <div class="field"><label>גודל</label>${sel('sSize', [['s', 'קטן'], ['m', 'בינוני'], ['l', 'גדול']], sb.size)}</div>
+            <div class="field"><label>עיצוב</label>${sel('sStyle', [['outline', 'לבן עם מסגרת'], ['yellow', 'צהוב'], ['box', 'רקע כהה']], sb.style)}</div>
+            <div class="field"><label>גופן</label><input id="sFont" value="${esc(sb.font)}" list="fonts" size="9"><datalist id="fonts"><option>Arial</option><option>Arial Hebrew</option><option>Tahoma</option><option>David</option><option>Rubik</option><option>Heebo</option><option>Assistant</option></datalist></div>
+          </div>
+          <div class="field"><label>אופן</label>${sel('sBurn', [['1', 'צרובות בתוך הסרטון'], ['0', 'קובץ SRT נפרד בלבד (להעלאה לאינסטגרם/יוטיוב)']], sb.burn ? '1' : '0')}</div>` : ''}
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="doFinish" ${busyNow || !config.keys.ffmpeg ? 'disabled' : ''}>✨ צור גרסה סופית</button>
+      ${busyNow ? '<span><span class="spin">⏳</span> יוצר את הגרסה... (כתוביות צרובות לוקחות קצת יותר)</span>' : ''}
+      ${fin?.status === 'failed' ? `<span class="badge bad">נכשל</span> <small>${esc(fin.error)}</small>` : ''}
+    </div>
+    ${fin?.status === 'done' ? `<div style="margin-top:14px">
+      ${fin.base !== p.final.url ? '<div class="badge warn" style="margin-bottom:8px">⚠️ הגרסה הזו נוצרה מסרטון קודם — לחץ "צור גרסה סופית" כדי לעדכן</div>' : ''}
+      <div class="row" style="justify-content:space-between"><strong>✨ הגרסה הסופית</strong>
+        <span>${fin.summary?.music ? `🎵 ${esc(fin.summary.music)} · ` : ''}${fin.summary?.subtitles ? `💬 ${fin.summary.subtitles === 'burned' ? 'כתוביות צרובות' : 'SRT'} · ` : ''}
+          <a href="${esc(fin.url)}" download="${esc(p.title)} - final.mp4" style="color:var(--accent)">⬇ הורד סרטון</a>
+          ${fin.srt ? ` · <a href="${esc(fin.srt)}" download="${esc(p.title)}.srt" style="color:var(--accent)">⬇ קובץ כתוביות</a>` : ''}</span></div>
+      <video src="${esc(fin.url)}" controls style="width:100%;max-height:70vh;margin-top:8px;background:#000;border-radius:8px"></video></div>` : ''}
+  </div>`;
+}
+
+function bindFinish(el, p) {
+  if (!$('#finishPanel')) return;
+  const saveF = (patch) => save({ finish: patch }).catch((e) => toast(e.message, true));
+  const readSubs = () => [...el.querySelectorAll('#subs tr')].filter((tr) => tr.querySelector('.st'))
+    .map((tr) => ({ start: Number(tr.querySelector('.ss').value), end: Number(tr.querySelector('.se').value), text: tr.querySelector('.st').value }));
+  const on = (id, ev, fn) => { const x = $('#' + id); if (x) x[ev] = fn; };
+
+  on('mOn', 'onchange', async (e) => { await saveF({ music: { enabled: e.target.checked } }); render(); });
+  on('sOn', 'onchange', async (e) => { await saveF({ subtitles: { enabled: e.target.checked } }); render(); });
+  on('mFile', 'onchange', (e) => busy(null, async () => { const f = e.target.files[0]; if (f) { toast('מעלה מוזיקה...'); await uploadFile('music', f); render(); } }));
+  on('mVol', 'oninput', (e) => ($('#mVolV').textContent = e.target.value + '%'));
+  on('mVol', 'onchange', (e) => saveF({ music: { volume: e.target.value / 100 } }));
+  on('cVol', 'oninput', (e) => ($('#cVolV').textContent = e.target.value + '%'));
+  on('cVol', 'onchange', (e) => saveF({ clipVolume: e.target.value / 100 }));
+  on('mStart', 'onchange', (e) => saveF({ music: { start: Number(e.target.value) } }));
+  on('mFadeIn', 'onchange', (e) => saveF({ music: { fadeIn: Number(e.target.value) } }));
+  on('mFadeOut', 'onchange', (e) => saveF({ music: { fadeOut: Number(e.target.value) } }));
+  on('mDuck', 'onchange', (e) => saveF({ music: { duck: e.target.checked } }));
+  on('sPos', 'onchange', (e) => saveF({ subtitles: { position: e.target.value } }));
+  on('sSize', 'onchange', (e) => saveF({ subtitles: { size: e.target.value } }));
+  on('sStyle', 'onchange', (e) => saveF({ subtitles: { style: e.target.value } }));
+  on('sFont', 'onchange', (e) => saveF({ subtitles: { font: e.target.value } }));
+  on('sBurn', 'onchange', (e) => saveF({ subtitles: { burn: e.target.value === '1' } }));
+  el.querySelectorAll('#subs .del').forEach((b) => (b.onclick = () => { b.closest('tr').remove(); saveF({ subtitles: { lines: readSubs() } }); }));
+  el.querySelectorAll('#subs input').forEach((i) => (i.onchange = () => saveF({ subtitles: { lines: readSubs() } })));
+  on('addSub', 'onclick', async () => {
+    const rows = readSubs(); const last = rows[rows.length - 1]; const st = last ? last.end + 0.1 : 0;
+    await saveF({ subtitles: { lines: [...rows, { start: +st.toFixed(1), end: +Math.min(p.final.duration, st + 3).toFixed(1), text: 'טקסט...' }] } });
+    render();
+  });
+  el.querySelectorAll('[data-src]').forEach((b) => (b.onclick = () => busy(b, async () => {
+    if (finishOpts(project).subtitles.lines.length && !confirm('זה יחליף את שורות הכתוביות הנוכחיות. להמשיך?')) return;
+    project = await api('POST', `/api/projects/${p.id}/subtitles/generate`, { source: b.dataset.src });
+    toast(`נוצרו ${project.finish.subtitles.lines.length} שורות — אפשר לערוך`); render();
+  })));
+  on('doFinish', 'onclick', () => busy($('#doFinish'), async () => {
+    if ($('#subs')) await save({ finish: { subtitles: { lines: readSubs() } } });
+    project = await api('POST', `/api/projects/${p.id}/finish`);
+    render();
+  }));
 }
 
 // Music video: frames stay in song order; each frame uses a chosen take, or its still image if no clip is ready yet
@@ -744,6 +863,7 @@ function renderFinalSong(el) {
       <small style="color:var(--muted)">פס הקול הוא השיר המקורי שלך — כל קליפ נחתך בדיוק לזמן שלו, כך שתיאום השפתיים נשאר מסונכרן. פריים שאין לו עדיין קליפ מוצג כתמונה (טוב לתצוגה מקדימה).</small>
     </div>
     ${finalStatusHtml(p)}
+    ${finishPanelHtml(p)}
     <div class="panel">
       <h3>ציר הזמן</h3>
       <table>${p.frames.map((f) => {
@@ -769,6 +889,7 @@ function renderFinalSong(el) {
     });
     render();
   });
+  bindFinish(el, p);
   pollFinal(p);
 }
 
@@ -800,6 +921,7 @@ function renderFinal(el) {
     </div>
 
     ${finalStatusHtml(p)}
+    ${finishPanelHtml(p)}
 
     <div class="panel">
       <h3>סדר הקליפים</h3>
@@ -837,6 +959,7 @@ function renderFinal(el) {
     render();
   });
 
+  bindFinish(el, p);
   pollFinal(p);
 }
 

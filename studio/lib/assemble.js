@@ -101,7 +101,10 @@ export async function assemble(clips, { aspect = '9:16', resolution = '1080p', t
     outFile,
   ]);
   const total = (await probe(outFile)).duration;
-  return { url: `/media/${name}`, duration: Math.round(total * 10) / 10, width: W, height: H };
+  // where each clip sits in the final video (for subtitles)
+  let t = 0;
+  const timeline = info.map((x, i) => { const start = t; t += x.duration - (i < info.length - 1 ? fade : 0); return { start: +start.toFixed(2), end: +(start + x.duration).toFixed(2) }; });
+  return { url: `/media/${name}`, duration: Math.round(total * 10) / 10, width: W, height: H, timeline };
 }
 
 // ---------- song / music-video helpers ----------
@@ -149,5 +152,7 @@ export async function assembleToSong(items, songFile, { aspect = '9:16', resolut
     '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart',
     path.join(MEDIA_DIR, name),
   ]);
-  return { url: `/media/${name}`, duration: Math.round(total * 10) / 10, width: W, height: H };
+  let t = 0;
+  const timeline = items.map((it) => { const start = t; t += Number(it.duration); return { start, end: t }; });
+  return { url: `/media/${name}`, duration: Math.round(total * 10) / 10, width: W, height: H, timeline };
 }
